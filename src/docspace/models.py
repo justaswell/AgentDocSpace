@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Integer, String,
+    BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text,
     UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -71,3 +71,31 @@ class ReadableView(Base):
     # native_text | extracted | ocr | vision
     source_type: Mapped[str] = mapped_column(String(20), default="native_text")
     confidence: Mapped[float | None] = mapped_column(nullable=True)
+
+
+class VisionCache(Base):
+    """describe 视觉问答缓存：(tenant, doc, page, prompt_hash) 唯一（复用层①）。"""
+    __tablename__ = "vision_cache"
+    __table_args__ = (UniqueConstraint("tenant_id", "document_id", "page", "prompt_hash"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"))
+    page: Mapped[int] = mapped_column(Integer)
+    prompt_hash: Mapped[str] = mapped_column(String(64))
+    answer: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class QaPair(Base):
+    """问答对库（复用层③）：question → doc_ids + 片段 + 回答摘要。"""
+    __tablename__ = "qa_pairs"
+    __table_args__ = (UniqueConstraint("tenant_id", "question"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    question: Mapped[str] = mapped_column(String(512))
+    answer_summary: Mapped[str] = mapped_column(Text, default="")
+    doc_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON 数组
+    snippet: Mapped[str] = mapped_column(Text, default="")
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

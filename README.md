@@ -29,6 +29,35 @@ agent 侧 MCP 配置：
 
 测试：`python -m pytest`
 
+## M5 交付化冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（真实 MySQL + MinIO；本机无 Docker，Compose/镜像做静态校验）
+- **备份冒烟**（`python -m scripts.backup`）：产物含 `mysql/dump.sql`（16KB 有效 dump）+ `minio/docspace-t1/`（15 对象，仅租户桶，过滤 ragflow）+ `views/`（11 视图文件）+ `config.env` + `manifest.json`
+- **恢复冒烟**：`restore_view_files` 还原 11 个视图文件 ✓；`restore_config` 还原 .env ✓；MySQL/MinIO 恢复提供 `--apply` 开关（默认打印命令）
+- **升级冒烟**（真实 MySQL）：`python -m scripts.upgrade` 补列 + `schema_versions` 记录 `m4`；重复执行幂等（版本仅 1 条）
+- **Docker 交付包**（静态校验通过）：多阶段镜像（node 构建前端 → python 后端 + nginx 托管/反代）、compose 三服务健康检查依赖链、entrypoint（等 MySQL → upgrade → uvicorn + nginx）、生产 `.env.example` 强密码必填
+- **agent 接入包**：`deploy/agent/`（MCP 配置模板 + 使用指令模板含 P5 来源谨慎使用指令 + 安装说明）
+- **坑位记录**：
+  - 备份只应含 `docspace-t*` 租户桶（本机 ragflow 桶被误备后已过滤）
+  - 备份默认携带 `.env`（配置还原依赖）；无 `.env` 时跳过不报错
+
+测试：`python -m pytest`（89 passed）；前端 `cd web && npm run build`
+
+---
+
+# 项目总览（M1–M5 全部完成）
+
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| M1 骨架 | FastAPI + MySQL + MinIO + MCP（list/stat/read）+ 租户权限 | ✅ |
+| M2 归一化管线 | PDF/Word/PPT/Excel/LibreOffice → 可读视图（extracted） | ✅ |
+| M3 搜索与复用层 | search（rg 双模式）+ describe（视觉+缓存）+ find_qa/record_qa | ✅ |
+| M4 管理后台 | 双面板（客户/厂商）+ 密钥管理 + 审计 + 用量带宽（Vue3） | ✅ |
+| M5 交付化 | 备份/恢复/升级 + Docker Compose + agent 接入包 | ✅ |
+
+**MCP 工具（7）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
+
 ## M4 管理后台冒烟验证记录
 
 - **验证日期**：2026-08-17

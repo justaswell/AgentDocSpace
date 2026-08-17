@@ -1,5 +1,5 @@
 """管理后台 API（M4）：登录 + JWT 认证 + 工作台统计 + 各管理端点。"""
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from sqlalchemy import func
 
 from docspace.admin_auth import create_token, decode_token, verify_password
@@ -62,3 +62,286 @@ def dashboard(payload: dict = Depends(_auth_header)):
                    .filter(Document.tenant_id == tenant_id).scalar()) or 0
         return {"documents": docs, "departments": depts, "users": users,
                 "storage_bytes": storage}
+
+
+# ---------- 客户管理端点（tenant 从 JWT 获取；vendor 进入实例见 Task 5） ----------
+
+def _tenant_or_403(payload: dict) -> int:
+    tenant_id = payload.get("tenant_id")
+    if tenant_id is None:
+        raise HTTPException(status_code=403, detail="厂商视角需先进入客户实例")
+    return tenant_id
+
+
+@router.get("/docs")
+def list_docs_admin(payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        docs = session.query(Document).filter(Document.tenant_id == tenant_id).all()
+        dept_name = {d.id: d.name for d in session.query(Department)
+                     .filter(Department.tenant_id == tenant_id).all()}
+        return [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
+                 "format": d.format, "size_bytes": d.size_bytes, "status": d.status,
+                 "is_exportable": d.is_exportable,
+                 "updated_at": d.updated_at.isoformat()} for d in docs]
+
+
+@router.post("/upload")
+async def upload_doc_admin(file: UploadFile = File(...), dept: str = Form(...),
+                           path: str = Form(...), payload: dict = Depends(_auth_header)):
+    from docspace.services import ingest_document
+
+    tenant_id = _tenant_or_403(payload)
+    data = await file.read()
+    with session_scope() as session:
+        dep = (session.query(Department)
+               .filter(Department.tenant_id == tenant_id, Department.name == dept).first())
+        if dep is None:
+            raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
+        doc = ingest_document(session, tenant_id, dep.id, path, file.filename, data)
+        return {"id": doc.id, "path": path, "status": doc.status}
+
+
+@router.patch("/docs/{doc_id}")
+def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        doc = session.query(Document).filter(
+            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        if doc is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        if "is_exportable" in body:
+            doc.is_exportable = bool(body["is_exportable"])
+        session.commit()
+        return {"id": doc.id, "is_exportable": doc.is_exportable}
+
+
+@router.delete("/docs/{doc_id}")
+def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
+    from docspace.models import ReadableView
+    from docspace.services import _view_path
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        doc = session.query(Document).filter(
+            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        if doc is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        from docspace.storage import get_storage
+        try:
+            get_storage().delete(tenant_id, f"docs/{doc.id}")
+        except Exception:
+            pass
+        _view_path(doc.id).unlink(missing_ok=True)
+        session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
+        session.delete(doc)
+        session.commit()
+        return {"ok": True}
+
+
+@router.post("/departments")
+def create_department(body: dict, payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="部门名不能为空")
+    with session_scope() as session:
+        if session.query(Department).filter(
+                Department.tenant_id == tenant_id, Department.name == name).first():
+            raise HTTPException(status_code=409, detail="部门已存在")
+        dep = Department(tenant_id=tenant_id, name=name,
+                         is_shared=bool(body.get("is_shared", False)))
+        session.add(dep)
+        session.commit()
+        return {"id": dep.id, "name": dep.name}
+
+
+@router.delete("/departments/{dep_id}")
+def delete_department(dep_id: int, payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        dep = session.query(Department).filter(
+            Department.id == dep_id, Department.tenant_id == tenant_id).first()
+        if dep is None:
+            raise HTTPException(status_code=404, detail="部门不存在")
+        if session.query(Document).filter(Document.department_id == dep_id).count():
+            raise HTTPException(status_code=409, detail="部门下还有文档，无法删除")
+        session.delete(dep)
+        session.commit()
+        return {"ok": True}
+
+
+@router.get("/users")
+def list_users(payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    from docspace.models import UserDepartment
+
+    with session_scope() as session:
+        users = session.query(User).filter(User.tenant_id == tenant_id).all()
+        rows = []
+        for u in users:
+            dept_ids = [ud.department_id for ud in session.query(UserDepartment)
+                        .filter(UserDepartment.user_id == u.id).all()]
+            rows.append({"id": u.id, "username": u.username, "role": u.role,
+                         "status": u.status, "has_key": bool(u.api_key_hash),
+                         "department_ids": dept_ids})
+        return rows
+
+
+@router.post("/users")
+def create_user(body: dict, payload: dict = Depends(_auth_header)):
+    from docspace.models import UserDepartment
+    from docspace.security import generate_api_key, hash_api_key
+
+    tenant_id = _tenant_or_403(payload)
+    username = (body.get("username") or "").strip()
+    role = body.get("role", "user")
+    if not username:
+        raise HTTPException(status_code=400, detail="用户名不能为空")
+    with session_scope() as session:
+        if session.query(User).filter(User.username == username).first():
+            raise HTTPException(status_code=409, detail="用户名已存在")
+        key = generate_api_key() if body.get("generate_key") else None
+        user = User(tenant_id=tenant_id, username=username, role=role,
+                    api_key_hash=hash_api_key(key) if key else None,
+                    status="active")
+        session.add(user)
+        session.flush()
+        for did in body.get("department_ids") or []:
+            session.add(UserDepartment(user_id=user.id, department_id=did))
+        session.commit()
+        result = {"user": {"id": user.id, "username": user.username, "role": user.role}}
+        if key:
+            result["key"] = key  # 明文只显示一次
+        return result
+
+
+@router.post("/users/{uid}/key")
+def generate_key(uid: int, payload: dict = Depends(_auth_header)):
+    from docspace.security import generate_api_key, hash_api_key
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        user = session.query(User).filter(
+            User.id == uid, User.tenant_id == tenant_id).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        key = generate_api_key()
+        user.api_key_hash = hash_api_key(key)
+        session.commit()
+        return {"key": key, "username": user.username}  # 明文只显示一次
+
+
+@router.delete("/users/{uid}/key")
+def revoke_key(uid: int, payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        user = session.query(User).filter(
+            User.id == uid, User.tenant_id == tenant_id).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        user.api_key_hash = None
+        session.commit()
+        return {"ok": True, "username": user.username}
+
+
+@router.patch("/users/{uid}")
+def patch_user(uid: int, body: dict, payload: dict = Depends(_auth_header)):
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        user = session.query(User).filter(
+            User.id == uid, User.tenant_id == tenant_id).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if "status" in body:
+            user.status = body["status"]
+        if "role" in body:
+            user.role = body["role"]
+        session.commit()
+        return {"id": user.id, "status": user.status, "role": user.role}
+
+
+@router.get("/qa")
+def list_qa(payload: dict = Depends(_auth_header)):
+    from docspace.models import QaPair
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        rows = session.query(QaPair).filter(QaPair.tenant_id == tenant_id).all()
+        return [{"id": q.id, "question": q.question, "answer_summary": q.answer_summary,
+                 "snippet": q.snippet, "hit_count": q.hit_count,
+                 "created_at": q.created_at.isoformat()} for q in rows]
+
+
+@router.delete("/qa")
+def clear_qa(payload: dict = Depends(_auth_header)):
+    from docspace.models import QaPair
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        session.query(QaPair).filter(QaPair.tenant_id == tenant_id).delete()
+        session.commit()
+        return {"ok": True}
+
+
+@router.get("/audit")
+def list_audit(action: str | None = None, user_id: int | None = None,
+               limit: int = 100, payload: dict = Depends(_auth_header)):
+    from docspace.models import AuditLog
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        q = session.query(AuditLog).filter(AuditLog.tenant_id == tenant_id)
+        if action:
+            q = q.filter(AuditLog.action == action)
+        if user_id:
+            q = q.filter(AuditLog.user_id == user_id)
+        rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).all()
+        return [{"id": r.id, "user_id": r.user_id, "action": r.action,
+                 "object_type": r.object_type, "object_id": r.object_id,
+                 "detail": r.detail, "result": r.result,
+                 "created_at": r.created_at.isoformat()} for r in rows]
+
+
+@router.get("/usage")
+def usage(payload: dict = Depends(_auth_header)):
+    from docspace.audit import flush_usage
+    from docspace.models import AuditLog, UsageSample
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        flush_usage(session)  # 内存计数落库
+        mcp_calls = (session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
+                     .filter(UsageSample.tenant_id == tenant_id).scalar()) or 0
+        samples = (session.query(UsageSample)
+                   .filter(UsageSample.tenant_id == tenant_id)
+                   .order_by(UsageSample.sampled_at.asc()).all())
+        bandwidth = [{"ts": s.sampled_at.isoformat(), "bytes_in": s.bytes_in,
+                      "bytes_out": s.bytes_out, "calls": s.mcp_calls} for s in samples]
+        storage_rows = (session.query(Department.name, func.sum(Document.size_bytes))
+                        .join(Document, Document.department_id == Department.id)
+                        .filter(Department.tenant_id == tenant_id)
+                        .group_by(Department.id).all())
+        return {"mcp_calls": mcp_calls,
+                "bandwidth": bandwidth,
+                "storage_by_dept": [{"dept": n, "bytes": b or 0} for n, b in storage_rows]}
+
+
+@router.get("/settings")
+def get_settings(payload: dict = Depends(_auth_header)):
+    return {"vision_base_url": settings.vision_base_url,
+            "vision_model": settings.vision_model,
+            "vision_api_key_set": bool(settings.vision_api_key)}
+
+
+@router.put("/settings")
+def put_settings(body: dict, payload: dict = Depends(_auth_header)):
+    if "vision_base_url" in body:
+        settings.vision_base_url = body["vision_base_url"]
+    if "vision_model" in body:
+        settings.vision_model = body["vision_model"]
+    if "vision_api_key" in body:
+        settings.vision_api_key = body["vision_api_key"]  # 不落盘，进程级
+    return {"vision_base_url": settings.vision_base_url,
+            "vision_model": settings.vision_model,
+            "vision_api_key_set": bool(settings.vision_api_key)}

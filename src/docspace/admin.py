@@ -345,3 +345,59 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
     return {"vision_base_url": settings.vision_base_url,
             "vision_model": settings.vision_model,
             "vision_api_key_set": bool(settings.vision_api_key)}
+
+
+# ---------- 厂商超级管理员端点（仅 role=vendor） ----------
+
+def _vendor_or_403(payload: dict) -> None:
+    if payload.get("role") != "vendor":
+        raise HTTPException(status_code=403, detail="仅厂商可访问")
+
+
+@router.get("/vendor/instances")
+def vendor_instances(payload: dict = Depends(_auth_header)):
+    _vendor_or_403(payload)
+    from docspace.models import AuditLog, UsageSample
+
+    with session_scope() as session:
+        tenants = session.query(Tenant).all()
+        rows = []
+        for t in tenants:
+            docs = session.query(Document).filter(Document.tenant_id == t.id).count()
+            storage = (session.query(func.coalesce(func.sum(Document.size_bytes), 0))
+                       .filter(Document.tenant_id == t.id).scalar()) or 0
+            last = (session.query(AuditLog).filter(AuditLog.tenant_id == t.id)
+                    .order_by(AuditLog.created_at.desc()).first())
+            rows.append({"id": t.id, "name": t.name,
+                         "documents": docs, "storage_bytes": storage,
+                         "last_activity": last.created_at.isoformat() if last else None})
+        return rows
+
+
+@router.get("/vendor/enter")
+def vendor_enter(tenant_id: int, payload: dict = Depends(_auth_header)):
+    """厂商进入客户实例：签发该租户视角的 JWT（厂商常驻可见）。"""
+    _vendor_or_403(payload)
+    with session_scope() as session:
+        if session.query(Tenant).filter(Tenant.id == tenant_id).first() is None:
+            raise HTTPException(status_code=404, detail="租户不存在")
+    token = create_token(-1, tenant_id, "vendor_admin", settings.admin_secret)
+    return {"token": token, "tenant_id": tenant_id}
+
+
+@router.get("/vendor/usage")
+def vendor_usage(payload: dict = Depends(_auth_header)):
+    from docspace.models import AuditLog, UsageSample
+
+    _vendor_or_403(payload)
+    with session_scope() as session:
+        tenants = session.query(Tenant).all()
+        instances = []
+        for t in tenants:
+            calls = (session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
+                     .filter(UsageSample.tenant_id == t.id).scalar()) or 0
+            storage = (session.query(func.coalesce(func.sum(Document.size_bytes), 0))
+                       .filter(Document.tenant_id == t.id).scalar()) or 0
+            instances.append({"tenant_id": t.id, "name": t.name,
+                              "mcp_calls": calls, "storage_bytes": storage})
+        return {"instances": instances}

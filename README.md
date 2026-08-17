@@ -29,6 +29,30 @@ agent 侧 MCP 配置：
 
 测试：`python -m pytest`
 
+## M4 管理后台冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（MySQL + MinIO；管理后台前端 Vue3 + Element Plus 于 `web/`，`npm run build` 通过）
+- **管理 API 全链路**（真实 MySQL，演示账号 `admin/admin123`、厂商 `vendor_ops/vendor123`）：
+
+| 链路 | 结果 |
+|---|---|
+| 登录 | ✅ admin 登录拿 JWT；错误密码 401 |
+| 工作台 | ✅ 统计卡（14 文档/3 部门/4 用户/1.3MB 存储） |
+| 文档 | ✅ 列表、可导出标记开关、multipart 上传（status=ready） |
+| 用户与密钥 | ✅ 新建用户+生成 key（明文只返回一次）、吊销后 key 失效 |
+| 审计 | ✅ MCP `read` 调用留痕 `('read', 'ok')`，按操作筛选 |
+| 用量 | ✅ MCP 调用计数 + 带宽采样（入/出字节）+ 按部门存储柱状 |
+| 厂商 | ✅ 实例列表（多租户）、进入实例换 token、未进实例访问客户 API → 403 |
+
+- **前端**：8 页面构建通过（登录/工作台/文档/用户/Q&A/审计/用量/设置 + 厂商面板，含密钥只显示一次、删除/清理二次确认、厂商橙色横幅）
+- **坑位记录**：
+  - 真实 MySQL 旧表需 ALTER 补列（`create_all` 只建新表）：`users.password_hash/status`、`users.api_key_hash` 改 NULL、`documents.is_exportable`
+  - 审计中间件必须包在 Auth **内层**（外层读取 current_user 时已被 reset）
+  - 主应用重构为 FastAPI：MCP 子应用 `mount("/")`（收到完整 `/mcp` 路径），lifespan 手动合并
+
+测试：`python -m pytest`（78 passed）；前端 `cd web && npm run build`
+
 ## M3 搜索与复用层冒烟验证记录
 
 - **验证日期**：2026-08-17

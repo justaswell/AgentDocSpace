@@ -53,3 +53,28 @@ def search_docs(query: str, regex: bool = False, dept: str | None = None,
         result = run(session, user, query, regex=regex, dept=dept, path=path, context=context)
         put(user.tenant_id, query, regex, scope, result)
         return result
+
+
+@mcp.tool(name="record_qa", description="沉淀问答对：agent 生成文档后记录 问题→引用文档IDs+回答摘要；引用的文档须在可见范围")
+def record_qa(question: str, doc_ids: list[int],
+              answer_summary: str = "", snippet: str = "") -> dict:
+    user = _user()
+    with session_scope() as session:
+        from docspace.qa import record_qa as run
+        return run(session, user, question, doc_ids, answer_summary, snippet)
+
+
+@mcp.tool(name="find_qa", description="问答对库词法匹配（零 LLM 成本）：问题 → 已有问答对 + 文档引用 + 片段 + 命中次数")
+def find_qa(question: str) -> dict:
+    user = _user()
+    with session_scope() as session:
+        from docspace.qa import find_qa as run
+        return run(session, user, question)
+
+
+@mcp.tool(name="describe", description="云端视觉理解：prompt 由 agent 传入（不写死），对该页图像调用视觉 API；返回明确标注为视觉模型解读非原文；结果按 (页, prompt) 缓存")
+def describe(page: int, prompt: str, path: str) -> dict:
+    user = _user()
+    with session_scope() as session:
+        from docspace.vision import describe_page
+        return describe_page(session, user, path, page, prompt)

@@ -1,0 +1,77 @@
+import json
+
+from sqlalchemy.orm import Session
+
+from docspace.auth import UserContext
+from docspace.models import Document, QaPair
+from docspace.services import _visible_departments
+
+
+def _visible_doc_ids(session: Session, user: UserContext) -> set[int]:
+    dept_ids = [d.id for d in _visible_departments(session, user)]
+    if not dept_ids:
+        return set()
+    return {d.id for d in session.query(Document).filter(Document.department_id.in_(dept_ids))}
+
+
+def _bigrams(s: str) -> set[str]:
+    s = s.strip()
+    return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) > 1 else {s}
+
+
+def _overlap(q1: str, q2: str) -> float:
+    """字符 bigram 重叠系数（零 LLM 的词法匹配）。"""
+    a, b = _bigrams(q1), _bigrams(q2)
+    if not a or not b:
+        return 0.0
+    return 2 * len(a & b) / (len(a) + len(b))
+
+
+def record_qa(session: Session, user: UserContext, question: str, doc_ids: list[int],
+              answer_summary: str = "", snippet: str = "") -> dict:
+    """沉淀问答对：引用的文档须全部在用户可见范围内（权限继承）。"""
+    visible = _visible_doc_ids(session, user)
+    if not set(doc_ids) <= visible:
+        raise PermissionError("引用的文档超出可见范围，无法记录问答对")
+    pair = (session.query(QaPair)
+            .filter(QaPair.tenant_id == user.tenant_id, QaPair.question == question).first())
+    if pair is None:
+        pair = QaPair(tenant_id=user.tenant_id, question=question,
+                      doc_ids=json.dumps(doc_ids), answer_summary=answer_summary,
+                      snippet=snippet)
+        session.add(pair)
+    else:
+        pair.doc_ids = json.dumps(doc_ids)
+        pair.answer_summary = answer_summary
+        pair.snippet = snippet
+    session.commit()
+    return {"ok": True, "question": question}
+
+
+def find_qa(session: Session, user: UserContext, question: str,
+            threshold: float = 0.3) -> dict:
+    """问答对库词法匹配：只命中引用的文档全部可见的问答对；命中计数 +1。"""
+    visible = _visible_doc_ids(session, user)
+    pairs = session.query(QaPair).filter(QaPair.tenant_id == user.tenant_id).all()
+    matches = []
+    for p in pairs:
+        try:
+            doc_ids = set(json.loads(p.doc_ids))
+        except json.JSONDecodeError:
+            continue
+        if not doc_ids <= visible:
+            continue  # 权限继承：问答对引用的文档须全部可见
+        score = _overlap(question, p.question)
+        if score >= threshold:
+            p.hit_count += 1
+            matches.append({
+                "question": p.question,
+                "answer_summary": p.answer_summary,
+                "doc_ids": sorted(doc_ids),
+                "snippet": p.snippet,
+                "hit_count": p.hit_count,
+                "score": round(score, 3),
+            })
+    session.commit()
+    matches.sort(key=lambda m: -m["score"])
+    return {"question": question, "matches": matches}

@@ -2,7 +2,8 @@
   <div>
     <el-card>
       <div class="toolbar">
-        <el-select v-model="dept" placeholder="部门空间" style="width: 160px" @change="load">
+        <el-select v-model="dept" placeholder="部门空间" style="width: 160px">
+          <el-option label="全部部门" value="" />
           <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
         </el-select>
         <span class="spacer" />
@@ -10,7 +11,7 @@
           <el-button type="primary">上传文档</el-button>
         </el-upload>
       </div>
-      <el-table :data="docs" stripe empty-text="还没有文档，点击右上角「上传文档」开始">
+      <el-table :data="visibleDocs" stripe empty-text="还没有文档，点击右上角「上传文档」开始">
         <el-table-column prop="path" label="名称" min-width="220" />
         <el-table-column prop="format" label="格式" width="80" />
         <el-table-column label="状态" width="90">
@@ -41,7 +42,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -59,15 +60,17 @@ function fmtBytes(b) {
 function statusText(s) { return { ready: '就绪', pending: '处理中', failed: '失败' }[s] || s }
 
 async function load() {
-  const { data } = await api.get('/docs')
-  docs.value = data
-  const names = [...new Set(data.map((d) => d.dept))]
-  if (!depts.value.length) {
-    const { data: dash } = await api.get('/dashboard')
-    depts.value = [...names]
-    if (!dept.value && names.length) dept.value = names[0]
-  }
+  const [{ data: docsData }, { data: deptRows }] = await Promise.all([
+    api.get('/docs'),
+    api.get('/departments'),
+  ])
+  docs.value = docsData
+  depts.value = deptRows
 }
+
+const visibleDocs = computed(() =>
+  dept.value ? docs.value.filter((d) => d.dept === dept.value) : docs.value,
+)
 
 async function doUpload({ file }) {
   const fd = new FormData()

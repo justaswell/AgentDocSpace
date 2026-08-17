@@ -1,5 +1,31 @@
 <template>
   <div>
+    <el-card style="margin-bottom: 16px">
+      <div class="toolbar">
+        <el-button type="primary" @click="deptDialog = true">新建部门</el-button>
+        <span class="spacer" />
+      </div>
+      <el-table :data="depts" stripe empty-text="暂无部门空间">
+        <el-table-column prop="name" label="部门" min-width="160" />
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }">
+            <el-tag :type="row.is_shared ? 'success' : 'info'" size="small">
+              {{ row.is_shared ? '共享区' : '部门空间' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="doc_count" label="文档数" width="100" />
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-popconfirm :title="row.doc_count ? '部门下还有文档，无法删除' : '确认删除该部门？'"
+                           @confirm="removeDept(row)">
+              <template #reference><el-button link type="danger">删除</el-button></template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
     <el-card>
       <div class="toolbar">
         <el-button type="primary" @click="dialogOpen = true">新建用户</el-button>
@@ -77,6 +103,20 @@
       </div>
       <template #footer><el-button type="primary" @click="keyDialog = false">我已保存</el-button></template>
     </el-dialog>
+
+    <!-- 新建部门弹窗 -->
+    <el-dialog v-model="deptDialog" title="新建部门" width="420px">
+      <el-form label-width="90px">
+        <el-form-item label="部门名"><el-input v-model="deptForm.name" /></el-form-item>
+        <el-form-item label="共享区">
+          <el-switch v-model="deptForm.is_shared" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deptDialog = false">取消</el-button>
+        <el-button type="primary" @click="createDept">提交</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -86,6 +126,9 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 
 const users = ref([])
+const depts = ref([])
+const deptDialog = ref(false)
+const deptForm = reactive({ name: '', is_shared: false })
 const dialogOpen = ref(false)
 const form = reactive({ username: '', role: 'user', generate_key: false })
 const keyDialog = ref(false)
@@ -131,7 +174,27 @@ async function copyKey() {
   ElMessage.success('已复制')
 }
 
-onMounted(load)
+async function loadDepts() {
+  const { data } = await api.get('/departments')
+  depts.value = data
+}
+
+async function createDept() {
+  await api.post('/departments', deptForm)
+  deptDialog.value = false
+  deptForm.name = ''
+  deptForm.is_shared = false
+  ElMessage.success('部门已创建')
+  loadDepts()
+}
+
+async function removeDept(row) {
+  await api.delete(`/departments/${row.id}`)
+  ElMessage.success('已删除')
+  loadDepts()
+}
+
+onMounted(() => { load(); loadDepts() })
 </script>
 
 <style scoped>

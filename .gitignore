@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+.local_storage/
+.views/
+.pytest_cache/
+.venv/

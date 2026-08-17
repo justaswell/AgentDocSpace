@@ -1,0 +1,26 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: docspace
+      MYSQL_DATABASE: docspace
+      MYSQL_USER: docspace
+      MYSQL_PASSWORD: docspace
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: docspace
+      MINIO_ROOT_PASSWORD: docspace123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+volumes:
+  mysql_data:
+  minio_data:

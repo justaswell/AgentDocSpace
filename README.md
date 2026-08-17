@@ -55,8 +55,25 @@ agent 侧 MCP 配置：
 | M3 搜索与复用层 | search（rg 双模式）+ describe（视觉+缓存）+ find_qa/record_qa | ✅ |
 | M4 管理后台 | 双面板（客户/厂商）+ 密钥管理 + 审计 + 用量带宽（Vue3） | ✅ |
 | M5 交付化 | 备份/恢复/升级 + Docker Compose + agent 接入包 | ✅ |
+| M6 管理后台补全 | 部门管理（列表/新建/删除）+ 下载源文件（不门控，留审计） | ✅ |
 
 **MCP 工具（7）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
+
+## M6 管理后台补全冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（真实 MySQL + MinIO，后端 54930 端口）
+- **验证链路**：
+  - 部门列表 `GET /api/admin/departments` → ✅ 3 条（法务部 0 文档 / 技术部 15 / 共享区 1，共享区 `is_shared=true`，含 `doc_count`）
+  - 新建部门 → ✅ 200；重名 → 409；删除空部门 → 200；部门下还有文档删除 → 409（前端 el-popconfirm 提示）
+  - 下载源文件 `GET /api/admin/docs/1/download` → ✅ 200，字节与源文件一致（35B `# 冒烟测试文档…`），`Content-Disposition: attachment; filename*=UTF-8''smoke.md`（UTF-8 中文文件名安全）
+  - **不门控**：文档 `is_exportable` 默认 False 仍可下载（该开关是 agent 侧导出语义，管理后台下载不检查）
+  - 审计留痕 → ✅ `audit?action=download` 返回 1 条 `('download', 'document', 1, '冒烟/测试.md', 'ok')`；Audit.vue 动作筛选表含 download
+  - 越权/异常：未认证 → 401；文档不存在 → 404（与"文档不存在"同口径，不泄露跨租户存在性）
+- **坑位记录**：
+  - 下载端点在 `session_scope` 外读取 `doc.original_name`（已加载列属性，无懒加载问题）
+  - `original_name` 加入 `/docs` 列表响应，前端下载按钮用它做文件名兜底 `row.path.split('/').pop()`
+- **测试**：`python -m pytest`（96 passed）；前端 `cd web && npm run build`
 
 ## M4 管理后台冒烟验证记录
 

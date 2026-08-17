@@ -32,9 +32,12 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     # vendor 角色 tenant_id 为 NULL，表示跨租户全量可见
     tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True)
-    username: Mapped[str] = mapped_column(String(128))
-    api_key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    username: Mapped[str] = mapped_column(String(128), unique=True)
+    api_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     role: Mapped[str] = mapped_column(String(20))  # vendor | admin | user
+    # M4 管理后台：密码登录（argon2 哈希）；仅 API key 用户可空
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | disabled
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -55,6 +58,8 @@ class Document(Base):
     format: Mapped[str] = mapped_column(String(16))  # txt | md | pdf | ...
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | ready | failed
+    # M4：可导出标记（agent 可将原始内容用于生成文档，export_asset 前置条件）
+    is_exportable: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -99,3 +104,28 @@ class QaPair(Base):
     hit_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class AuditLog(Base):
+    """审计日志（M4）：read/search/describe/export 等 MCP 调用与后台关键操作留痕。"""
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(50))  # read | search | describe | upload | delete | key_generate | ...
+    object_type: Mapped[str] = mapped_column(String(30), default="")
+    object_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    result: Mapped[str] = mapped_column(String(20), default="ok")  # ok | denied | failed
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class UsageSample(Base):
+    """用量采样（M4）：约 30s 粒度的 MCP 调用计数与出入字节。"""
+    __tablename__ = "usage_samples"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    sampled_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    bytes_in: Mapped[int] = mapped_column(BigInteger, default=0)
+    bytes_out: Mapped[int] = mapped_column(BigInteger, default=0)
+    mcp_calls: Mapped[int] = mapped_column(Integer, default=0)

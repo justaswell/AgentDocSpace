@@ -1,5 +1,6 @@
 from sqlalchemy.orm import Session
 
+from docspace.admin_auth import hash_password
 from docspace.models import Department, Tenant, User, UserDepartment
 from docspace.security import generate_api_key, hash_api_key
 
@@ -16,19 +17,22 @@ def seed_demo(session: Session) -> dict:
     session.add_all([legal, tech, shared])
     session.flush()
 
-    def mk_user(username: str, role: str, depts: list[Department], tenant_id: int | None = tenant.id) -> str:
+    def mk_user(username: str, role: str, depts: list[Department],
+                tenant_id: int | None = tenant.id, password: str | None = None) -> str:
         key = generate_api_key()
-        user = User(tenant_id=tenant_id, username=username, api_key_hash=hash_api_key(key), role=role)
+        user = User(tenant_id=tenant_id, username=username,
+                    api_key_hash=hash_api_key(key), role=role,
+                    password_hash=hash_password(password) if password else None)
         session.add(user)
         session.flush()
         for d in depts:
             session.add(UserDepartment(user_id=user.id, department_id=d.id))
         return key
 
-    admin_key = mk_user("admin", "admin", [legal, tech, shared])
-    legal_key = mk_user("legal1", "user", [legal, shared])
-    tech_key = mk_user("tech1", "user", [tech, shared])
-    vendor_key = mk_user("vendor_ops", "vendor", [], tenant_id=None)
+    admin_key = mk_user("admin", "admin", [legal, tech, shared], password="admin123")
+    legal_key = mk_user("legal1", "user", [legal, shared], password="legal123")
+    tech_key = mk_user("tech1", "user", [tech, shared], password="tech123")
+    vendor_key = mk_user("vendor_ops", "vendor", [], tenant_id=None, password="vendor123")
 
     session.commit()
     return {

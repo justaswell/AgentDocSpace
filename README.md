@@ -75,6 +75,22 @@ agent 侧 MCP 配置：
   - `original_name` 加入 `/docs` 列表响应，前端下载按钮用它做文件名兜底 `row.path.split('/').pop()`
 - **测试**：`python -m pytest`（96 passed）；前端 `cd web && npm run build`
 
+### 文件夹批量上传冒烟验证（M6 补充）
+
+- **验证日期**：2026-08-17；**环境**：本机 WSL2（真实 MySQL + MinIO，后端 54930 端口）
+- **链路**：
+  - 文件夹上传（multipart 文件名即 `webkitRelativePath`，含顶层文件夹/子目录）→ ✅ `方案包/子目录/a.md`、`方案包/b.md` 路径完整保留、均 `ready`
+  - 同批重复路径 `方案包/子目录/a.md` + 新文件 → ✅ 重复条返回 `{path, error}`（唯一约束隔离，不中断整批），新文件正常 `ready`
+  - 单文件旧调用（`file` 单字段 + `path`）→ ✅ 兼容，返回数组 `[0]`，`path=旧调用/old.md` 生效
+  - 审计 → ✅ `audit?action=upload` 4 条 `result=ok`（detail 为带目录的完整相对路径）
+  - 前端：`webkitdirectory` 选文件夹 → 白名单过滤（txt/md/pdf/docx/pptx/xlsx/doc/ppt/xls 9 种）→ 跳过提示 → 无数量限制（`npm run build` 通过）
+- **坑位记录**：
+  - `webkitRelativePath` 经 multipart 文件名字段承载 path（`FormData.append('file', raw, webkitRelativePath)`），后端 `path` 缺省取 `f.filename`，**零新增逻辑**；`path` 参数保留以兼容旧单文件调用
+  - 图片格式被前端白名单过滤（PaddleOCR 未装，不属"能解析"）；后端 `list[UploadFile]` 天然无数量限制
+  - nginx 默认 `client_max_body_size 1m` 会拒绝文件夹批量请求，交付配置 `/api/` 块已加 `client_max_body_size 0`（`deploy/nginx.conf` + `test_deploy.py` 静态校验）
+  - python-multipart 对文件名含 `/` 按原始字节解析，`test_upload_filename_with_subdir` 为该路径的回归锚点
+- **测试**：`python -m pytest`（102 passed）；前端 `cd web && npm run build`
+
 ## M4 管理后台冒烟验证记录
 
 - **验证日期**：2026-08-17

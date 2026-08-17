@@ -40,6 +40,7 @@ def test_nginx_proxies_api_and_mcp():
     assert "location /api/" in text
     assert "location /mcp" in text
     assert "try_files" in text
+    assert "client_max_body_size 0" in text
 
 
 def test_entrypoint_runs_upgrade_and_uvicorn():

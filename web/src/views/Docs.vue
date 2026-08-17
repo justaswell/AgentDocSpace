@@ -7,9 +7,15 @@
           <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
         </el-select>
         <span class="spacer" />
-        <el-upload :show-file-list="false" :http-request="doUpload" :disabled="!dept">
-          <el-button type="primary">上传文档</el-button>
-        </el-upload>
+        <input ref="dirInput" type="file" webkitdirectory multiple hidden @change="onDirSelected" />
+        <el-button :disabled="!dept" @click="dirInput.click()">选择文件夹</el-button>
+        <el-button type="primary" :disabled="!dept || !pendingFiles.length || uploading"
+                   :loading="uploading" @click="uploadBatch">
+          上传 {{ pendingFiles.length }} 个文件
+        </el-button>
+      </div>
+      <div v-if="skipped.length" style="color: #e6a23c; font-size: 13px; margin-bottom: 10px">
+        已跳过 {{ skipped.length }} 个不支持的文件：{{ skipped.slice(0, 5).join('、') }}{{ skipped.length > 5 ? ' 等' : '' }}
       </div>
       <el-table :data="visibleDocs" stripe empty-text="还没有文档，点击右上角「上传文档」开始">
         <el-table-column prop="path" label="名称" min-width="220" />
@@ -38,6 +44,26 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-card v-if="pendingFiles.length || results.length" style="margin-top: 16px">
+        <template #header>
+          本次上传
+          <el-progress v-if="uploading" :percentage="progress" style="margin-top: 6px" />
+        </template>
+        <el-table :data="results.length ? results : pendingFiles" size="small" max-height="320">
+          <el-table-column prop="path" label="文件" min-width="260" />
+          <el-table-column label="大小" width="100">
+            <template #default="{ row }">{{ fmtBytes(row.size ?? row.size_bytes) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="180">
+            <template #default="{ row }">
+              <el-tag v-if="!results.length" type="info">待上传</el-tag>
+              <el-tag v-else :type="row.status === 'ready' ? 'success' : (row.error ? 'danger' : 'info')">
+                {{ row.status === 'ready' ? '就绪' : (row.error || statusText(row.status)) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
     </el-card>
   </div>
 </template>
@@ -73,14 +99,51 @@ const visibleDocs = computed(() =>
   dept.value ? docs.value.filter((d) => d.dept === dept.value) : docs.value,
 )
 
-async function doUpload({ file }) {
+const dirInput = ref(null)
+const pendingFiles = ref([])  // {raw, path, size}
+const skipped = ref([])
+const results = ref([])
+const uploading = ref(false)
+const progress = ref(0)
+// 与后端 TEXT_FORMATS + pipeline._HANDLERS 一致；图片（PaddleOCR 未装）不属"能解析"
+const SUPPORTED = new Set(['txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls'])
+
+function onDirSelected(e) {
+  const files = Array.from(e.target.files || [])
+  const pending = []
+  const skip = []
+  for (const f of files) {
+    const ext = (f.name.split('.').pop() || '').toLowerCase()
+    if (SUPPORTED.has(ext)) {
+      pending.push({ raw: f, path: f.webkitRelativePath || f.name, size: f.size })
+    } else {
+      skip.push(f.webkitRelativePath || f.name)
+    }
+  }
+  pendingFiles.value = pending
+  skipped.value = skip
+  results.value = []
+  e.target.value = ''  // 允许再次选择同一文件夹
+}
+
+async function uploadBatch() {
   const fd = new FormData()
-  fd.append('file', file)
   fd.append('dept', dept.value)
-  fd.append('path', file.name)
-  await api.post('/upload', fd)
-  ElMessage.success('上传成功')
-  load()
+  for (const p of pendingFiles.value) fd.append('file', p.raw, p.path)
+  uploading.value = true
+  progress.value = 0
+  try {
+    const { data } = await api.post('/upload', fd, {
+      onUploadProgress: (e) => {
+        progress.value = e.total ? Math.round((e.loaded * 100) / e.total) : 0
+      },
+    })
+    results.value = data
+    ElMessage.success(`已提交 ${data.length} 个文件`)
+    load()
+  } finally {
+    uploading.value = false
+  }
 }
 
 async function toggleExport(row, val) {

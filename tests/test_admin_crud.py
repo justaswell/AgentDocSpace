@@ -119,6 +119,26 @@ async def test_audit_query(seeded):
         assert len(r2.json()) == 1
 
 
+async def test_delete_doc_with_vision_cache(seeded):
+    """删除文档须连带清理 vision_cache 外键引用（回归：曾 500）。"""
+    from docspace.models import VisionCache
+
+    async with _client() as c:
+        t = await _login(c)
+        with session_scope() as s:
+            doc = s.query(Document).first()
+            doc_id = doc.id
+            s.add(VisionCache(tenant_id=seeded["tenant_id"], document_id=doc.id,
+                              page=1, prompt_hash="h", answer="x"))
+            s.commit()
+        r = await c.delete(f"/api/admin/docs/{doc_id}", headers=_h(t))
+        assert r.status_code == 200
+        with session_scope() as s:
+            assert s.query(Document).get(doc_id) is None
+            assert s.query(VisionCache).filter(
+                VisionCache.document_id == doc_id).count() == 0
+
+
 async def test_usage_summary(seeded):
     async with _client() as c:
         t = await _login(c)

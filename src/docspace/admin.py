@@ -122,7 +122,7 @@ def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
 
 @router.delete("/docs/{doc_id}")
 def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
-    from docspace.models import ReadableView
+    from docspace.models import ReadableView, VisionCache
     from docspace.services import _view_path
 
     tenant_id = _tenant_or_403(payload)
@@ -138,6 +138,7 @@ def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
             pass
         _view_path(doc.id).unlink(missing_ok=True)
         session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
+        session.query(VisionCache).filter(VisionCache.document_id == doc.id).delete()
         session.delete(doc)
         session.commit()
         return {"ok": True}

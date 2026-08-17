@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "docspace": {
+      "url": "http://<服务器地址>:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <用户API-Key>"
+      }
+    }
+  }
+}

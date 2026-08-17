@@ -28,3 +28,23 @@ agent 侧 MCP 配置：
 ```
 
 测试：`python -m pytest`
+
+## M1 冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（无 Docker，用本机既有 MySQL 8 `root/root@127.0.0.1:3306` + MinIO `root/root@1234@127.0.0.1:9000`，等价于私有化交付形态；`docker compose` 的 MySQL/MinIO 为交付标准配置）
+- **数据库**：`CREATE DATABASE docspace`，`python -m scripts.init_db` 建表 + 演示数据（1 租户 / 3 部门 / 4 用户）
+- **上传**：`python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 冒烟/测试.md --file smoke.md` → `doc_id=1, status=ready`；原始文件落 MinIO `docspace-t1/docs/1`（35B），可读视图落 `.views/doc-1.md`
+- **curl 闸门**：
+  - 无 key `POST /mcp`（tools/list）→ `401`
+  - 带 `Authorization: Bearer <tech_key>` → `initialize` 200 + `Mcp-Session-Id`；`tools/list` → 200，工具 `list` / `stat` / `read`
+- **官方 MCP SDK 客户端全链路**（等价于真实 agent 连接）：
+  - `list("")` → `{"directories": ["共享区", "技术部"]}`（tech1 看不到法务部）
+  - `list("技术部")` → 子目录 `冒烟`
+  - `read("技术部/冒烟/测试.md")` → 内容 + `source_type=native_text`、`confidence=1.0`
+  - `stat(...)` → format/size/status/pages/source_type/confidence 齐全
+  - 越权 `legal1` 读技术部文档 → `isError`，`无权访问该目录: 技术部`
+- **坑位记录**（供后续维护参考）：
+  - mcp SDK 固定 `>=1.2,<2`：2.0 移除了 `FastMCP`；1.29 的 `streamable_http_app` 的 session manager 每实例只能 `run()` 一次（测试需共享 lifespan）、有状态会话要求先 `initialize`、DNS-rebinding 校验 Host 头（请求须带端口）
+  - `FastMCP(..., json_response=True)`：JSON 响应模式，对 Claude Code 等真实客户端兼容
+

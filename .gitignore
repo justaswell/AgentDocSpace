@@ -5,3 +5,4 @@ __pycache__/
 .views/
 .pytest_cache/
 .venv/
+.smoke/

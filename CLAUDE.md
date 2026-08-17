@@ -1,0 +1,80 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+面向 agent 的云端文档空间：多租户文档仓库 + MCP 服务（7 个工具）+ 管理后台。后端 Python（FastAPI + SQLAlchemy + MySQL + MinIO），前端 `web/`（Vite + Vue3 + Element Plus）。**项目语言为中文**：README、注释、报错文案均保持中文。
+
+## 常用命令
+
+```bash
+# 基础设施（MySQL + MinIO；本机无 Docker 时也可用已有 MySQL/MinIO，见 .env）
+docker compose up -d
+
+# 建表 + 演示数据（打印 API key，明文只显示一次）
+python -m scripts.init_db
+
+# 启动 MCP 服务（包未安装，需 PYTHONPATH=src；scripts/* 内部已自行加 src 到 sys.path）
+PYTHONPATH=src uvicorn docspace.main:app --port 8000
+
+# 上传演示文档
+python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
+
+# 备份 / 恢复 / 升级（升级幂等：建新表/补列/schema_versions 记录版本）
+python -m scripts.backup
+python -m scripts.restore --backup <备份目录> --apply   # 默认只打印命令不执行
+python -m scripts.upgrade
+
+# 测试（无需 MySQL/MinIO：conftest 强制本地存储，各测试模块自行 sqlite init_engine）
+python -m pytest
+python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
+```
+
+前端：`cd web && npm run dev`（5173 端口，`/api` 代理到后端）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。
+
+系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换）。
+
+## 架构
+
+### 请求链路与中间件顺序（main.py）
+FastAPI 根应用挂两路：`/api/admin/*`（管理后台 JWT 认证）与 MCP 子应用 `app.mount("/", ...)`（收到完整 `/mcp` 路径）。中间件顺序**不可调换**：
+
+```python
+mcp_app = AuthMiddleware(AuditMiddleware(_raw_mcp_app))
+```
+
+Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 `current_user` ContextVar，`/api/` 路径直接放行（走独立 JWT）。Audit 在内：审计代码读取 `current_user`——若 Audit 在外层，Auth 处理完已 reset，审计拿不到用户。lifespan 需手动进入 MCP 子应用的 `router.lifespan_context`（session manager 依赖 run() 初始化）；测试用 httpx ASGITransport 不自动跑 lifespan，同样要手动进入。
+
+### 多租户与权限（models.py / auth.py / services.py）
+- `Tenant → Department(is_shared) → Document`；`User`（role: vendor|admin|user）+ `UserDepartment` 多对多。
+- vendor 的 `tenant_id` 为 NULL = 跨租户全量可见；admin = 本租户全部部门；user = 所属部门 + 共享区（is_shared 部门）。
+- 所有 MCP 工具经 services 层 `_resolve_doc`/`_visible_departments` 做 路径 → 部门 → 可见性 校验，越权抛 PermissionError。**业务逻辑集中在 services.py**，mcp_server.py 的工具函数只是薄封装 + session_scope。
+
+### 存储双轨（storage.py / services.py）
+- 原始文件 → 对象存储：每租户独立 bucket `docspace-t{n}`（MinIO；`use_local_storage` 时落到本地目录）。
+- 可读视图 → 实例本地卷文本文件 `{views_dir}/doc-{doc_id}.md`，页面行范围登记在 ReadableView 表。read 按 page（行范围）或 offset/limit（行）读取；search 直接 rg 扫这些文件。
+- 视图文件行号 == 内容行号（0-based，页间连续写入）；rg 行号 1-based，反查须转 0-based。
+
+### 归一化管线（pipeline/）
+`extract(fmt, data)` 按格式分发：txt/md 原生直通；pdf/docx/pptx/xlsx 直接解析；doc/ppt/xls 经 LibreOffice 无头转换（必须显式 `-env:UserInstallation=<可写目录>`，否则 HOME 只读时失败）后走同源解析器。产出 Page 列表 → 写入视图文件 + ReadableView（source_type: native_text|extracted，confidence）。解析失败 → 文档保持 pending/failed，原文件保留。
+
+### MCP 服务（mcp_server.py）
+FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True`。7 个工具：list/stat/read/search/describe/find_qa/record_qa，全部同步函数。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
+
+### 管理后台（admin.py / admin_auth.py / audit.py）
+- 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 仅存哈希（security.hash_api_key），生成时明文只返回一次。
+- vendor 需先「进入客户实例」才可访问客户 API，否则 403。
+- AuditMiddleware 解析 JSON-RPC body 记录 tools/call 到 audit_logs，内存计数（约 30s 粒度）flush 到 usage_samples。
+
+### 配置与数据库（config.py / db.py）
+- 全部 `DOCSPACE_` 前缀环境变量（.env），默认值对应 docker compose 的 MySQL/MinIO。
+- db.py 模块级单例 engine/sessionmaker；测试用 `init_engine(f"sqlite:///...")` 覆盖。
+- **`Base.metadata.create_all` 幂等但不会 ALTER 存量表**——建新表/补列一律走 `scripts/upgrade`（幂等，schema_versions 记版本），改完跑 `python -m pytest` 验证。
+
+## 交付（deploy/）
+`deploy/` 为 Docker 交付包：多阶段 Dockerfile（node 构建前端 → python 后端 + nginx）、compose（docspace 依赖 MySQL/MinIO 健康检查）、entrypoint（等 MySQL → scripts.upgrade → uvicorn + nginx）。生产 `.env.example` 强密码必填。`deploy/agent/` 为 agent 接入包（MCP 配置模板 + 使用指令模板）。
+
+## 坑位记录（来自冒烟验证，勿踩）
+- 备份只备 `docspace-t*` 租户桶（本机 ragflow 等其他 MinIO 桶不得误备）；备份默认携带 .env。
+- mcp 1.29 streamable-HTTP session manager 每实例只能 run() 一次 → 测试须共享 lifespan；真实客户端要求先 initialize；Host 头校验需带端口。
+- rg 单文件输出无文件名前缀，须 `--with-filename`；rg 行号为 1-based。
+- 视觉理解模型 ≠ 图像生成模型：describe 用 `qwen-vl-max` 系，不是 jarvis 的 `OPENAI_IMAGE_MODEL`。

@@ -4,7 +4,9 @@ from docspace import services
 from docspace.auth import UserContext, current_user
 from docspace.db import session_scope
 
-mcp = FastMCP("docspace")
+# json_response=True：streamable-HTTP 用 JSON 响应（MCP 规范合法模式），
+# 对真实 agent 客户端（Claude Code 等）兼容，也便于测试与调试
+mcp = FastMCP("docspace", json_response=True)
 
 
 def _user() -> UserContext:

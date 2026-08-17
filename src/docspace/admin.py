@@ -171,6 +171,22 @@ def delete_department(dep_id: int, payload: dict = Depends(_auth_header)):
         return {"ok": True}
 
 
+@router.get("/departments")
+def list_departments(payload: dict = Depends(_auth_header)):
+    """部门列表（含文档数，管理后台部门管理用）。"""
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        depts = (session.query(Department)
+                 .filter(Department.tenant_id == tenant_id)
+                 .order_by(Department.id).all())
+        rows = []
+        for dep in depts:
+            cnt = session.query(Document).filter(Document.department_id == dep.id).count()
+            rows.append({"id": dep.id, "name": dep.name, "is_shared": dep.is_shared,
+                         "doc_count": cnt})
+        return rows
+
+
 @router.get("/users")
 def list_users(payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)

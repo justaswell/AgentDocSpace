@@ -75,6 +75,21 @@ agent 侧 MCP 配置：
   - `original_name` 加入 `/docs` 列表响应，前端下载按钮用它做文件名兜底 `row.path.split('/').pop()`
 - **测试**：`python -m pytest`（96 passed）；前端 `cd web && npm run build`
 
+### 批量上传冒烟验证（M6 补充）
+
+- **验证日期**：2026-08-17；**环境**：本机 WSL2（真实 MySQL + MinIO，后端 54930 端口）
+- **链路**：
+  - 同批 3 文件（`b1/b2/b3.md`）→ ✅ 3 条 `ready`（数组响应）
+  - 同批重复路径 `b3.md` + 新文件 `c4.md` → ✅ 重复条返回 `{path, error}`（唯一约束隔离，不中断整批），`c4.md` 正常 `ready`
+  - 单文件旧调用（`file` 单字段 + `path`）→ ✅ 兼容，返回数组 `[0]`，`path=旧调用/single.md` 生效
+  - 审计 → ✅ `audit?action=upload` 5 条（3 批量 + 2 后续），`result=ok`
+- **坑位记录**：
+  - 字段名保持 `file`（`list[UploadFile]`），单文件旧请求自动兼容，无需双端点
+  - 逐文件独立 `session_scope`：重复路径 IntegrityError 被捕获为 error 条目，不拖垮整批
+  - 响应结构从单 dict 变为数组 `[{id, path, status}]`（失败条 `{path, error}`），前端 Docs.vue 与 `test_upload_doc` 已同步适配
+  - 异常分支（重复路径）不落审计（无 doc.id）；成功/ready 才写 `action="upload"` 留痕
+- **测试**：`python -m pytest`（101 passed）；前端 `cd web && npm run build`
+
 ## M4 管理后台冒烟验证记录
 
 - **验证日期**：2026-08-17

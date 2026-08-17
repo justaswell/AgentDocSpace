@@ -1,4 +1,5 @@
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from docspace import services
 from docspace.auth import UserContext, current_user
@@ -6,7 +7,18 @@ from docspace.db import session_scope
 
 # json_response=True：streamable-HTTP 用 JSON 响应（MCP 规范合法模式），
 # 对真实 agent 客户端（Claude Code 等）兼容，也便于测试与调试
-mcp = FastMCP("docspace", json_response=True)
+# transport_security：默认仅放行 127.0.0.1/localhost（DNS rebinding 保护），
+# 个人调试环境需支持局域网 IP 直接访问，故关闭 Host 校验；
+# 生产部署建议恢复白名单（enable_dns_rebinding_protection=True + 显式 allowed_hosts）
+mcp = FastMCP(
+    "docspace",
+    json_response=True,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+    ),
+)
 
 
 def _user() -> UserContext:

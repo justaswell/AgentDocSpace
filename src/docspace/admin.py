@@ -1,5 +1,8 @@
 """管理后台 API（M4）：登录 + JWT 认证 + 工作台统计 + 各管理端点。"""
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+import mimetypes
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
 from sqlalchemy import func
 
 from docspace.admin_auth import create_token, decode_token, verify_password
@@ -81,6 +84,7 @@ def list_docs_admin(payload: dict = Depends(_auth_header)):
         dept_name = {d.id: d.name for d in session.query(Department)
                      .filter(Department.tenant_id == tenant_id).all()}
         return [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
+                 "original_name": d.original_name,
                  "format": d.format, "size_bytes": d.size_bytes, "status": d.status,
                  "is_exportable": d.is_exportable,
                  "updated_at": d.updated_at.isoformat()} for d in docs]
@@ -137,6 +141,32 @@ def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
         session.delete(doc)
         session.commit()
         return {"ok": True}
+
+
+@router.get("/docs/{doc_id}/download")
+def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
+    """下载源文件（管理后台）。不门控 is_exportable：管理员对租户内文档有全权，
+    该开关是 agent 侧导出语义，与此无关；每次下载留审计痕迹。"""
+    from docspace.audit import log
+    from docspace.storage import get_storage
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        doc = session.query(Document).filter(
+            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        if doc is None:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        try:
+            data = get_storage().get(tenant_id, f"docs/{doc.id}")
+        except Exception:
+            raise HTTPException(status_code=404, detail="源文件缺失，请重新上传")
+        log(session, tenant_id, payload.get("user_id"), "download", "document",
+            doc.id, detail=doc.path, result="ok")
+        session.commit()
+    media_type = mimetypes.guess_type(doc.original_name)[0] or "application/octet-stream"
+    disposition = f"attachment; filename*=UTF-8''{quote(doc.original_name)}"
+    return Response(content=data, media_type=media_type,
+                    headers={"Content-Disposition": disposition})
 
 
 @router.post("/departments")

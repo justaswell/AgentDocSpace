@@ -7,13 +7,9 @@
           <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
         </el-select>
         <span class="spacer" />
-        <el-upload :auto-upload="false" multiple :limit="20" :on-change="onSelect"
-                   :on-remove="onSelect" :disabled="!dept">
-          <el-button :disabled="!dept">选择文件</el-button>
-          <template #tip><div class="el-upload__tip">一次可选多个文件（最多 20），上传到当前部门顶层</div></template>
+        <el-upload :show-file-list="false" :http-request="doUpload" :disabled="!dept">
+          <el-button type="primary">上传文档</el-button>
         </el-upload>
-        <el-button type="primary" :disabled="!dept || !rawFiles.length || uploading"
-                   :loading="uploading" @click="uploadBatch">开始上传</el-button>
       </div>
       <el-table :data="visibleDocs" stripe empty-text="还没有文档，点击右上角「上传文档」开始">
         <el-table-column prop="path" label="名称" min-width="220" />
@@ -42,20 +38,6 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-card v-if="results.length" style="margin-top: 16px">
-        <template #header>本次上传结果</template>
-        <el-table :data="results" size="small">
-          <el-table-column prop="path" label="文件" min-width="220" />
-          <el-table-column label="状态" width="180">
-            <template #default="{ row }">
-              <el-tag :type="row.status === 'ready' ? 'success' : (row.error ? 'danger' : 'info')">
-                {{ row.status === 'ready' ? '就绪' : (row.error || statusText(row.status)) }}
-              </el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-progress v-if="uploading" :percentage="progress" style="margin-top: 12px" />
-      </el-card>
     </el-card>
   </div>
 </template>
@@ -91,34 +73,14 @@ const visibleDocs = computed(() =>
   dept.value ? docs.value.filter((d) => d.dept === dept.value) : docs.value,
 )
 
-const rawFiles = ref([])
-const results = ref([])
-const uploading = ref(false)
-const progress = ref(0)
-
-function onSelect(file, fileList) {
-  rawFiles.value = fileList.map((f) => f.raw)
-  results.value = []
-}
-
-async function uploadBatch() {
+async function doUpload({ file }) {
   const fd = new FormData()
+  fd.append('file', file)
   fd.append('dept', dept.value)
-  for (const f of rawFiles.value) fd.append('file', f)
-  uploading.value = true
-  progress.value = 0
-  try {
-    const { data } = await api.post('/upload', fd, {
-      onUploadProgress: (e) => {
-        progress.value = e.total ? Math.round((e.loaded * 100) / e.total) : 0
-      },
-    })
-    results.value = data
-    ElMessage.success(`已提交 ${data.length} 个文件`)
-    load()
-  } finally {
-    uploading.value = false
-  }
+  fd.append('path', file.name)
+  await api.post('/upload', fd)
+  ElMessage.success('上传成功')
+  load()
 }
 
 async function toggleExport(row, val) {

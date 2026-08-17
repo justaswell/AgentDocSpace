@@ -34,6 +34,8 @@ def _minio_dump(dest: Path) -> dict:
                    secret_key=settings.minio_secret_key, secure=settings.minio_secure)
     counts: dict[str, int] = {}
     for bucket in client.list_buckets():
+        if not bucket.name.startswith("docspace-t"):
+            continue  # 只备份 docspace 租户桶
         bdir = dest / bucket.name
         n = 0
         for obj in client.list_objects(bucket.name, recursive=True):
@@ -72,7 +74,7 @@ def backup_to(outdir: str, views_dir: str | None = None, config_path: str | None
             if f.is_file():
                 shutil.copy2(f, out / "views" / f.name)
                 manifest["views_files"] += 1
-    if config_path:
+    if config_path and Path(config_path).exists():
         shutil.copy2(config_path, out / "config.env")
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                                        encoding="utf-8")
@@ -100,7 +102,9 @@ def main() -> None:
     args = parser.parse_args()
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     outdir = str(Path(args.outdir) / stamp)
-    m = backup_to(outdir, with_mysql=not args.no_mysql, with_minio=not args.no_minio)
+    env_path = ".env" if Path(".env").exists() else None
+    m = backup_to(outdir, config_path=env_path,
+                  with_mysql=not args.no_mysql, with_minio=not args.no_minio)
     print(f"备份完成: {outdir}")
     print(json.dumps(m, ensure_ascii=False, indent=2))
 

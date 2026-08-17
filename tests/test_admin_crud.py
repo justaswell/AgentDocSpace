@@ -61,7 +61,7 @@ async def test_upload_doc(seeded):
         data = {"dept": "技术部", "path": "新文档.md"}
         r = await c.post("/api/admin/upload", files=files, data=data, headers=_h(t))
         assert r.status_code == 200
-        assert r.json()[0]["status"] == "ready"
+        assert r.json()["status"] == "ready"
 
 
 async def test_user_key_generate_and_revoke(seeded):

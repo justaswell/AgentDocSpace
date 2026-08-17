@@ -96,7 +96,7 @@ Key 由客户管理员生成/吊销，员工离职一键失效。
 
 ```
 原始文件库（MinIO）    原样保存：PDF/Word/扫描件/内嵌图片原图
-可读视图库            每文档一份 markdown + 分页标记（<!-- page:3 -->），行号稳定可反查页码；每页/每文档带**来源元数据**（source_type: native_text / extracted / ocr / vision、置信度、原格式）
+可读视图库            每文档一份 markdown 文本文件（页标记 + 来源元数据头），存**实例本地卷**（非数据库）；MySQL 只存每页行范围（line_start/line_count）与来源元数据，行号稳定可反查页码
 资产库                从文档提取的资质图片等独立条目（供 export_asset）
 元数据 + 索引（MySQL 8）  租户/部门/文档/资产/审计/问答对
 ```
@@ -111,13 +111,15 @@ Key 由客户管理员生成/吊销，员工离职一键失效。
  ├─ 扫描件/图片     → PaddleOCR（CPU 可跑）→ 按页文本
  └─ 标记"含可导出资产"的文档 → 内嵌图片提取为资产条目
          ↓
- 产出：可读视图（带来源元数据）+ 资产清单 + 页数/字数统计 → 写入索引
+ 产出：可读视图文本文件（带来源元数据）+ 资产清单 + 页数/字数统计 → 视图文件落本地卷（供 rg 扫描），元数据入库
 ```
 
-**搜索双通道**：
+**搜索（统一 rg，双模式）**：
 
-- 关键词：MySQL 8 FULLTEXT + ngram 解析器（`ngram_token_size=2`，中文原生支持），快速定位
-- 正则（grep 风）：流式 rg 扫描可读视图，对命中文档集做正则精查，秒级返回
+- 关键词 = rg 字面搜索（`-F`）
+- 正则 = rg grep 风（`-e`）
+- rg 直接流式扫描可读视图文件（本地卷），秒级返回；复用层的搜索缓存消除重复扫描成本
+- 无需 FULLTEXT/ngram 配置；文档文本量到数十 GB 级前完全够用，届时换 OpenSearch 不改变接口
 
 ## 8. 复用层（Q&A 缓存）
 
@@ -163,11 +165,12 @@ Key 由客户管理员生成/吊销，员工离职一键失效。
 |---|---|
 | 服务端 | Python / FastAPI |
 | MCP | 官方 MCP Python SDK |
-| 数据库 | MySQL 8（FULLTEXT ngram） |
-| 对象存储 | MinIO |
+| 数据库 | MySQL 8（元数据/权限/审计/问答对，不存正文） |
+| 对象存储 | MinIO（原始文件） |
+| 可读视图 | 实例本地卷文本文件（每文档一个 md，供 rg 扫描与按行读取） |
 | OCR | PaddleOCR（CPU） |
 | 格式转换 | LibreOffice 无头 + 各格式解析库（pdfplumber / mammoth / python-pptx / openpyxl） |
-| 正则搜索 | ripgrep（rg）流式扫描 |
+| 搜索 | ripgrep（rg）流式扫描可读视图：字面（-F）/ 正则（-e）双模式 |
 | 管理后台 | Vue 3 |
 | 交付 | Docker Compose |
 
@@ -201,7 +204,7 @@ Key 由客户管理员生成/吊销，员工离职一键失效。
 |---|---|---|
 | M1 骨架 | FastAPI + MySQL + MinIO + MCP server（list/stat/read）+ 租户权限中间件 | agent 能 list/read 部门空间文档 |
 | M2 归一化管线 | 各格式解析 + PaddleOCR + 可读视图 + 索引 | 任意格式文档 read 返回可读文本 |
-| M3 搜索与复用层 | search 双通道 + describe 视觉接入 + Q&A 缓存 | grep 式搜索、视觉问答、缓存命中 |
+| M3 搜索与复用层 | search（rg 字面/正则双模式）+ describe 视觉接入 + Q&A 缓存 | grep 式搜索、视觉问答、缓存命中 |
 | M4 管理后台 | 双面板 + 导出标记 + 审计 + 用量 + 带宽监控采集与展示 | 客户可自助运营 |
 | M5 交付化 | 升级通道 + 备份恢复 + Docker Compose 交付包 + agent 接入包（MCP 配置模板 + agent 使用指令模板） | 新客户一键部署 |
 

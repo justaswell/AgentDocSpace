@@ -1,0 +1,47 @@
+<template>
+  <div>
+    <el-card>
+      <el-alert type="info" :closable="false" style="margin-bottom: 14px"
+                title="问答对由 agent 回答沉淀与 record_qa 写入产生；命中后可跳过整条搜索-阅读链路，节省 LLM 调用" />
+      <div class="toolbar">
+        <el-button type="danger" plain @click="clearAll">一键清理</el-button>
+        <span class="spacer" />
+        <span class="count">共 {{ rows.length }} 条</span>
+      </div>
+      <el-table :data="rows" stripe empty-text="还没有问答对，agent 回答后会在此沉淀">
+        <el-table-column prop="question" label="问题" min-width="260" />
+        <el-table-column prop="answer_summary" label="回答摘要" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="hit_count" label="命中次数" width="100" />
+        <el-table-column prop="created_at" label="创建时间" width="170" />
+      </el-table>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import api from '../api'
+
+const rows = ref([])
+
+async function load() {
+  const { data } = await api.get('/qa')
+  rows.value = data
+}
+
+async function clearAll() {
+  await ElMessageBox.confirm('将清空全部问答对，不可恢复，确认继续？', '一键清理', { type: 'warning' })
+  await api.delete('/qa')
+  ElMessage.success('已清理')
+  load()
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.toolbar { display: flex; align-items: center; margin-bottom: 14px; }
+.spacer { flex: 1; }
+.count { color: #909399; font-size: 13px; }
+</style>

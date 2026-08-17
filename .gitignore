@@ -7,3 +7,7 @@ __pycache__/
 .venv/
 .smoke/
 .reasonix/
+
+# 前端
+web/node_modules/
+web/dist/

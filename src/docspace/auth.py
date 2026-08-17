@@ -63,6 +63,10 @@ class AuthMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        # 管理后台 API（/api/admin/*）走独立 JWT 认证，不校验 MCP API key
+        if scope.get("path", "").startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         auth = headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else None

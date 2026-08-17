@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     vision_base_url: str = ""
     vision_api_key: str = ""
     vision_model: str = "qwen-vl-max"
+    # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
+    admin_secret: str = "docspace-dev-secret-change-me"
 
 
 settings = Settings()

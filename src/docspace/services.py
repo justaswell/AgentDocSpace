@@ -60,29 +60,80 @@ def ingest_document(session: Session, tenant_id: int, department_id: int,
         original_name=original_name,
         format=fmt,
         size_bytes=len(data),
-        status="ready" if fmt in TEXT_FORMATS else "pending",
+        status="pending",
     )
     session.add(doc)
     session.flush()
     get_storage().put(tenant_id, f"docs/{doc.id}", data)
-    if fmt in TEXT_FORMATS:
-        text = data.decode("utf-8", errors="replace")
-        lines = text.split("\n")
-        view_path = _view_path(doc.id)
-        view_path.parent.mkdir(parents=True, exist_ok=True)
-        view_path.write_text(text, encoding="utf-8")
-        for i in range(0, len(lines), PAGE_LINES):
-            chunk = lines[i:i + PAGE_LINES]
-            session.add(ReadableView(
-                document_id=doc.id,
-                page=i // PAGE_LINES + 1,
-                line_start=i,
-                line_count=len(chunk),
-                source_type="native_text",
-                confidence=1.0,
-            ))
+    try:
+        if fmt in TEXT_FORMATS:
+            _ingest_native_text(session, doc, data)
+        else:
+            _ingest_pipeline_text(session, doc, fmt, data)
+    except Exception:
+        # 解析/写入异常 → failed，原文件保留
+        doc.status = "failed"
     session.commit()
     return doc
+
+
+def _ingest_native_text(session: Session, doc: Document, data: bytes) -> None:
+    """txt/md：原生文本直通（M1 行为，视图文件=原始文本，line_count=split 元素数）。"""
+    text = data.decode("utf-8", errors="replace")
+    lines = text.split("\n")
+    view_path = _view_path(doc.id)
+    view_path.parent.mkdir(parents=True, exist_ok=True)
+    view_path.write_text(text, encoding="utf-8")
+    for i in range(0, len(lines), PAGE_LINES):
+        chunk = lines[i:i + PAGE_LINES]
+        session.add(ReadableView(
+            document_id=doc.id,
+            page=i // PAGE_LINES + 1,
+            line_start=i,
+            line_count=len(chunk),
+            source_type="native_text",
+            confidence=1.0,
+        ))
+    doc.status = "ready"
+
+
+def _ingest_pipeline_text(session: Session, doc: Document, fmt: str, data: bytes) -> None:
+    """非文本格式：走归一化管线（M2），来源 extracted；失败保持 pending。"""
+    from docspace.pipeline import extract
+
+    result = extract(fmt, data)
+    if result is None:
+        doc.status = "pending"  # 格式不受支持或解析失败；原文件保留
+        return
+    pages = [(p.page, p.text) for p in result.pages]
+    _write_view(session, doc, pages, result.source_type, result.confidence)
+    doc.status = "ready"
+
+
+def _write_view(session: Session, doc: Document, pages: list[tuple[int, str]],
+                source_type: str, confidence: float | None) -> None:
+    """把页列表写入视图文件并登记 ReadableView 行范围（pipeline 路径）。
+
+    页间连续写入（保证文件行号 == 内容行号，offset/limit 语义与 rg 反查不变），
+    每页文本末尾补换行；line_count 用文件真实行数（\n 计数）。"""
+    view_path = _view_path(doc.id)
+    view_path.parent.mkdir(parents=True, exist_ok=True)
+    line_no = 0
+    with open(view_path, "w", encoding="utf-8") as f:
+        for page_no, text in pages:
+            if not text.endswith("\n"):
+                text = text + "\n"
+            f.write(text)
+            count = text.count("\n")
+            session.add(ReadableView(
+                document_id=doc.id,
+                page=page_no,
+                line_start=line_no,
+                line_count=count,
+                source_type=source_type,
+                confidence=confidence,
+            ))
+            line_no += count
 
 
 def _file_entry(doc: Document) -> dict:

@@ -1,0 +1,49 @@
+"""交付包静态校验：compose YAML 可解析、Dockerfile 关键指令、env 占位符。"""
+from pathlib import Path
+
+import pytest
+import yaml
+
+DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
+
+
+def test_compose_parses_and_has_three_services():
+    data = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert set(data["services"]) == {"mysql", "minio", "docspace"}
+    # docspace 依赖 mysql/minio 健康检查
+    assert "mysql" in data["services"]["docspace"]["depends_on"]
+    assert "minio" in data["services"]["docspace"]["depends_on"]
+
+
+def test_compose_env_requires_secrets():
+    text = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "${MYSQL_PASSWORD:?必须设置}" in text or "${MYSQL_PASSWORD:?}" in text
+    assert "DOCSPACE_ADMIN_SECRET" in text
+
+
+def test_dockerfile_multi_stage_and_entrypoint():
+    text = (DEPLOY / "Dockerfile").read_text(encoding="utf-8")
+    assert text.count("FROM ") >= 2  # 多阶段
+    assert 'CMD ["/entrypoint.sh"]' in text
+    assert "ripgrep" in text and "poppler-utils" in text and "libreoffice" in text
+    assert "nginx" in text
+
+
+def test_env_example_has_placeholders():
+    text = (DEPLOY / ".env.example").read_text(encoding="utf-8")
+    assert "CHANGE_ME" in text
+    assert "DOCSPACE_ADMIN_SECRET" in text
+
+
+def test_nginx_proxies_api_and_mcp():
+    text = (DEPLOY / "nginx.conf").read_text(encoding="utf-8")
+    assert "location /api/" in text
+    assert "location /mcp" in text
+    assert "try_files" in text
+
+
+def test_entrypoint_runs_upgrade_and_uvicorn():
+    text = (DEPLOY / "entrypoint.sh").read_text(encoding="utf-8")
+    assert "scripts.upgrade" in text
+    assert "uvicorn" in text
+    assert "nginx" in text

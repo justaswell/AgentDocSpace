@@ -1,0 +1,59 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?必须设置}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-docspace}
+      MYSQL_USER: ${MYSQL_USER:-docspace}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?必须设置}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-docspace}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?必须设置}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  docspace:
+    build: ..
+    depends_on:
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      DOCSPACE_DB_URL: mysql+pymysql://${MYSQL_USER:-docspace}:${MYSQL_PASSWORD:?}@mysql:3306/${MYSQL_DATABASE:-docspace}
+      DOCSPACE_MINIO_ENDPOINT: minio:9000
+      DOCSPACE_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-docspace}
+      DOCSPACE_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+      DOCSPACE_MINIO_SECURE: "false"
+      DOCSPACE_USE_LOCAL_STORAGE: "false"
+      DOCSPACE_VIEWS_DIR: /data/views
+      DOCSPACE_ADMIN_SECRET: ${DOCSPACE_ADMIN_SECRET:?必须设置}
+      DOCSPACE_VISION_BASE_URL: ${DOCSPACE_VISION_BASE_URL:-}
+      DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
+      DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}
+    ports:
+      - "${DOCSPACE_PORT:-8080}:80"
+    volumes:
+      - views_data:/data/views
+
+volumes:
+  mysql_data:
+  minio_data:
+  views_data:

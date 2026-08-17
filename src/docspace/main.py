@@ -7,9 +7,10 @@ from docspace.audit import AuditMiddleware
 from docspace.auth import AuthMiddleware
 from docspace.mcp_server import mcp
 
-# MCP streamable-HTTP 子应用（API key 认证 + 审计/用量采集）
+# MCP streamable-HTTP 子应用（API key 认证外层 + 审计/用量内层：
+# Audit 需在 current_user 未 reset 时读取，故 Auth 包在 Audit 外）
 _raw_mcp_app = mcp.streamable_http_app()
-mcp_app = AuditMiddleware(AuthMiddleware(_raw_mcp_app))
+mcp_app = AuthMiddleware(AuditMiddleware(_raw_mcp_app))
 
 
 @asynccontextmanager

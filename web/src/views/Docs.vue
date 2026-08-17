@@ -29,8 +29,9 @@
                        inline-prompt active-text="开" inactive-text="关" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <el-table-column label="操作" width="150">
           <template #default="{ row }">
+            <el-button link type="primary" @click="download(row)">下载</el-button>
             <el-popconfirm title="删除后 agent 将无法读取该文档，且不可恢复" @confirm="remove(row)">
               <template #reference><el-button link type="danger">删除</el-button></template>
             </el-popconfirm>
@@ -92,6 +93,17 @@ async function remove(row) {
   await api.delete(`/docs/${row.id}`)
   ElMessage.success('已删除')
   load()
+}
+
+async function download(row) {
+  const res = await api.get(`/docs/${row.id}/download`, { responseType: 'blob' })
+  const url = URL.createObjectURL(res.data)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = row.original_name || row.path.split('/').pop()
+  a.click()
+  URL.revokeObjectURL(url)
+  ElMessage.success('已开始下载')
 }
 
 onMounted(load)

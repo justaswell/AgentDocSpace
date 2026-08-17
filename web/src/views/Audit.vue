@@ -28,7 +28,7 @@ import { onMounted, ref } from 'vue'
 import api from '../api'
 
 const action = ref('')
-const actions = ['read', 'search', 'describe', 'find_qa', 'record_qa', 'upload', 'delete', 'key_generate', 'key_revoke']
+const actions = ['read', 'search', 'describe', 'find_qa', 'record_qa', 'upload', 'download', 'delete', 'key_generate', 'key_revoke']
 const rows = ref([])
 
 async function load() {

@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     use_local_storage: bool = False
     local_storage_dir: str = ".local_storage"
     views_dir: str = ".views"
+    # 云端视觉理解（describe）：OpenAI 兼容端点，空则 describe 返回降级提示
+    vision_base_url: str = ""
+    vision_api_key: str = ""
+    vision_model: str = "qwen-vl-max"
 
 
 settings = Settings()

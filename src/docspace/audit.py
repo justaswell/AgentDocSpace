@@ -1,0 +1,105 @@
+"""审计与用量采集（M4）：MCP 调用留痕 + 出入字节统计 + 最近动态。"""
+import json
+import time
+
+from docspace.models import AuditLog, UsageSample
+
+# 内存用量计数：tenant_id -> {"bytes_in": int, "bytes_out": int, "calls": int, "started": float}
+_usage: dict[int, dict] = {}
+
+
+def log(session, tenant_id: int | None, user_id: int | None, action: str,
+        object_type: str = "", object_id: int | None = None,
+        detail: str = "", result: str = "ok") -> None:
+    session.add(AuditLog(tenant_id=tenant_id, user_id=user_id, action=action,
+                         object_type=object_type, object_id=object_id,
+                         detail=detail, result=result))
+    session.flush()  # 同 session 后续查询立即可见（db 的 sessionmaker autoflush=False）
+
+
+def recent_actions(session, tenant_id: int, limit: int = 20) -> list[dict]:
+    rows = (session.query(AuditLog)
+            .filter(AuditLog.tenant_id == tenant_id)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(limit).all())
+    return [{"id": r.id, "action": r.action, "object_type": r.object_type,
+             "object_id": r.object_id, "detail": r.detail, "result": r.result,
+             "created_at": r.created_at.isoformat()} for r in rows]
+
+
+def record_usage(tenant_id: int, bytes_in: int = 0, bytes_out: int = 0, calls: int = 1) -> None:
+    """内存计数（约 30s 粒度，flush 时落库）。"""
+    cur = _usage.setdefault(tenant_id, {"bytes_in": 0, "bytes_out": 0, "calls": 0,
+                                        "started": time.time()})
+    cur["bytes_in"] += bytes_in
+    cur["bytes_out"] += bytes_out
+    cur["calls"] += calls
+
+
+def flush_usage(session) -> list[UsageSample]:
+    """把内存计数写入 UsageSample 并清零，返回本次写入的行。"""
+    rows = []
+    for tenant_id, cur in list(_usage.items()):
+        if cur["calls"] <= 0 and cur["bytes_in"] <= 0:
+            continue
+        rows.append(UsageSample(tenant_id=tenant_id, bytes_in=cur["bytes_in"],
+                                bytes_out=cur["bytes_out"], mcp_calls=cur["calls"]))
+        _usage.pop(tenant_id, None)
+    if rows:
+        session.add_all(rows)
+        session.commit()
+    return rows
+
+
+class AuditMiddleware:
+    """MCP 请求审计：解析 JSON-RPC body，tools/call 记 AuditLog + 字节入 Usage 计数。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        chunks: list[bytes] = []
+        resp_bytes = 0
+
+        async def receive_wrapper():
+            message = await receive()
+            if message["type"] == "http.request" and message.get("body"):
+                chunks.append(message["body"])
+            return message
+
+        async def send_wrapper(message):
+            nonlocal resp_bytes
+            if message["type"] == "http.response.body":
+                resp_bytes += len(message.get("body", b""))
+            await send(message)
+
+        await self.app(scope, receive_wrapper, send_wrapper)
+
+        body = b"".join(chunks)
+        if not body:
+            return
+        try:
+            req = json.loads(body)
+            method = req.get("method")
+            if method == "tools/call":
+                from docspace.auth import current_user
+                from docspace.db import session_scope
+
+                user = current_user.get()
+                name = req.get("params", {}).get("name", "")
+                args = req.get("params", {}).get("arguments", {})
+                detail = json.dumps({k: str(v)[:200] for k, v in (args or {}).items()},
+                                    ensure_ascii=False)[:500]
+                with session_scope() as session:
+                    log(session, user.tenant_id if user else None,
+                        user.user_id if user else None, name, "mcp", None,
+                        detail, "ok" if resp_bytes >= 0 else "failed")
+                    session.commit()
+                if user and user.tenant_id is not None:
+                    record_usage(user.tenant_id, bytes_in=len(body), bytes_out=resp_bytes, calls=1)
+        except Exception:
+            # 审计失败不影响请求本身
+            pass

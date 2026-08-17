@@ -3,12 +3,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from docspace.admin import router as admin_router
+from docspace.audit import AuditMiddleware
 from docspace.auth import AuthMiddleware
 from docspace.mcp_server import mcp
 
-# MCP streamable-HTTP 子应用（带 API key 认证中间件）
+# MCP streamable-HTTP 子应用（API key 认证 + 审计/用量采集）
 _raw_mcp_app = mcp.streamable_http_app()
-mcp_app = AuthMiddleware(_raw_mcp_app)
+mcp_app = AuditMiddleware(AuthMiddleware(_raw_mcp_app))
 
 
 @asynccontextmanager

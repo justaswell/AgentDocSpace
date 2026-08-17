@@ -52,7 +52,8 @@ def search_docs(session: Session, user: UserContext, query: str, regex: bool = F
             files.append(p)
     if not files:
         return {"query": query, "regex": regex, "matches": []}
-    cmd = ["rg", "-n", "--no-heading", "-F" if not regex else "-e", query, "--"]
+    cmd = ["rg", "-n", "--no-heading", "--with-filename",
+           "-F" if not regex else "-e", query, "--"]
     cmd += [str(f) for f in files]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode not in (0, 1):  # 1 = 无命中
@@ -81,7 +82,7 @@ def search_docs(session: Session, user: UserContext, query: str, regex: bool = F
             views_by_doc[doc_id] = views
         zero_based = line_no - 1  # rg 1-based → 视图文件 0-based 行号
         view = _page_for_line(views, zero_based)
-        ctx_lines = (_read_view_lines(Path(file_part), zero_based - context, context)
+        ctx_lines = (_read_view_lines(Path(file_part), max(0, zero_based - context), context)
                      if context else [])
         matches.append({
             "path": f"{dept_by_id.get(doc.department_id, '?')}/{doc.path}",

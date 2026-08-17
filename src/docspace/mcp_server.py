@@ -36,3 +36,20 @@ def read_doc(path: str, page: int | None = None,
     user = _user()
     with session_scope() as session:
         return services.read_doc(session, user, path, page=page, offset=offset, limit=limit)
+
+
+@mcp.tool(name="search", description="全文搜索：关键词（默认）或 regex 正则；支持 dept/path 限定范围；返回 路径:行号 命中 + 上下文行 + 页码 + 来源元数据")
+def search_docs(query: str, regex: bool = False, dept: str | None = None,
+                path: str | None = None, context: int = 2) -> dict:
+    user = _user()
+    with session_scope() as session:
+        from docspace.search import search_docs as run
+        from docspace.search_cache import get, put
+
+        scope = user.allowed_department_ids or []
+        cached = get(user.tenant_id, query, regex, scope)
+        if cached is not None:
+            return cached
+        result = run(session, user, query, regex=regex, dept=dept, path=path, context=context)
+        put(user.tenant_id, query, regex, scope, result)
+        return result

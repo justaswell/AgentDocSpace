@@ -29,6 +29,32 @@ agent 侧 MCP 配置：
 
 测试：`python -m pytest`
 
+## M3 搜索与复用层冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（MySQL + MinIO + LibreOffice；M3 新增系统依赖 `ripgrep`（rg，搜索）与 `poppler-utils`（pdftoppm，PDF 页渲染）；视觉 API 复用本机 jarvis 配置的阿里云百炼 OpenAI 兼容端点 + `qwen-vl-max`，key 仅存 `.env`（gitignore））
+- **数据**：新增 `vision_cache` / `qa_pairs` 两表（`Base.metadata.create_all` 幂等补建）
+- **MCP 工具集（7 个）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
+- **验证结果**：
+
+| 链路 | 操作 | 结果 |
+|---|---|---|
+| search 关键词 | `search("MySQL")` | ✅ 2 命中（md native_text + docx extracted，带页码） |
+| search 正则 | `search("超时\|集群", regex=true)` | ✅ 2 命中 |
+| describe 视觉 | 上传手绘 PNG → `describe(prompt="描述这张图")` | ✅ qwen-vl-max 真实调用，正确描述"黑色矩形条、浅色背景"；返回标注"视觉模型解读，非原文" |
+| 视觉缓存 | 同 (页, prompt) 再调 | ✅ `cached=true`（VisionCache 命中，省一次 API 调用） |
+| QA 沉淀 | `record_qa("MySQL 连接池配置多少", doc_ids=[12], answer_summary="连接池 100")` | ✅ 写入 |
+| QA 命中 | `find_qa(同问题)` | ✅ 词法匹配命中，hit_count 递增 |
+| 越权 search | legal1 搜 "MySQL" | ✅ 0 命中（技术部不可见） |
+| 越权 find_qa | legal1 查同一问答对 | ✅ 0 命中（引用的技术部文档不可见，权限继承） |
+
+- **坑位记录**：
+  - rg 单文件时不输出文件名前缀（须 `--with-filename`）；rg 行号为 1-based，反查视图文件页码/上下文须转 0-based；context 起始行 clamp 到 0
+  - describe 的视觉模型 ≠ 图像生成模型：jarvis 的 `OPENAI_IMAGE_MODEL`（qwen-image-2.0）是生成模型，视觉理解须用 `qwen-vl-max` 系
+  - 新表补建用 `Base.metadata.create_all(get_engine())`（幂等，不重复 seed）
+
+测试：`python -m pytest`（59 passed）
+
 ## M2 归一化管线冒烟验证记录
 
 - **验证日期**：2026-08-17

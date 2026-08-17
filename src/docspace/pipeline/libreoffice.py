@@ -26,8 +26,11 @@ def _convert(data: bytes, fmt: str) -> bytes:
         tmpdir = Path(tmp)
         src = tmpdir / f"input.{fmt}"
         src.write_bytes(data)
+        # UserInstallation 指向临时目录：soffice 首次运行需写用户配置，
+        # HOME 只读/无 HOME 环境下必须显式指定可写目录
         subprocess.run(
-            ["soffice", "--headless", "--convert-to", target_ext,
+            ["soffice", f"-env:UserInstallation=file://{tmpdir}/lo_profile",
+             "--headless", "--convert-to", target_ext,
              "--outdir", str(tmpdir), str(src)],
             check=True, capture_output=True, timeout=120,
         )

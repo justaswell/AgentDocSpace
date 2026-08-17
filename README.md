@@ -29,6 +29,30 @@ agent 侧 MCP 配置：
 
 测试：`python -m pytest`
 
+## M2 归一化管线冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（MySQL `root/root@127.0.0.1:3306` + MinIO `root/root@1234@127.0.0.1:9000` + LibreOffice `apt install libreoffice-writer/calc/impress`，阿里云 apt 源）
+- **全格式验证**（上传 → `read` 均返回可读文本 + `source_type=extracted` + `confidence=1.0`）：
+
+| 格式 | 提取方式 | read 内容 | 结果 |
+|---|---|---|---|
+| pdf | pdfplumber 按物理页 | `M2 Smoke PDF Content` | ✅ ready |
+| docx | mammoth → markdown | 段落文本 | ✅ ready |
+| pptx | python-pptx 按幻灯片 | 标题+正文（2 页） | ✅ ready |
+| xlsx | openpyxl 按工作表 | markdown 表格 | ✅ ready |
+| doc | LibreOffice 无头→docx→mammoth | 同 docx 内容 | ✅ ready |
+| ppt | LibreOffice 无头→pptx→python-pptx | 同 pptx 内容 | ✅ ready |
+| xls | LibreOffice 无头→xlsx→openpyxl | markdown 表格 | ✅ ready |
+
+- **P5 来源标记**：7 种格式 `stat`/`read` 均返回 `source_type="extracted"`、`confidence=1.0`；老格式转换链路完整（LibreOffice 转换后走同源解析器）
+- **坑位记录**：
+  - LibreOffice 无头转换必须显式 `-env:UserInstallation=file://<可写目录>`（首次运行写用户配置，HOME 只读/无 HOME 时缺省会失败）
+  - 视图文件行号 == 内容行号（页间连续写入）：txt/md 保持 M1 原生路径（`line_count`=split 元素数），pipeline 路径 `line_count`=文件真实行数，两者各自自洽
+  - PaddleOCR 未装（用户确认后置）：扫描件/图片暂保持 pending，read 返回明确提示
+
+测试：`python -m pytest`（44 passed）
+
 ## M1 冒烟验证记录
 
 - **验证日期**：2026-08-17

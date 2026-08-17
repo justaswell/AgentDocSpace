@@ -91,19 +91,36 @@ def list_docs_admin(payload: dict = Depends(_auth_header)):
 
 
 @router.post("/upload")
-async def upload_doc_admin(file: UploadFile = File(...), dept: str = Form(...),
-                           path: str = Form(...), payload: dict = Depends(_auth_header)):
+async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(...),
+                           path: str | None = Form(None),
+                           payload: dict = Depends(_auth_header)):
+    """批量上传（file 字段可多个，同批一个部门）。文件名即部门内相对路径，
+    文件夹上传时前端以 webkitRelativePath 作文件名（含子目录）。逐文件独立
+    事务：单个失败（如重复路径）返回 error 条目，不中断整批。每文件留审计。"""
+    from docspace.audit import log
     from docspace.services import ingest_document
 
     tenant_id = _tenant_or_403(payload)
-    data = await file.read()
     with session_scope() as session:
         dep = (session.query(Department)
                .filter(Department.tenant_id == tenant_id, Department.name == dept).first())
         if dep is None:
             raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
-        doc = ingest_document(session, tenant_id, dep.id, path, file.filename, data)
-        return {"id": doc.id, "path": path, "status": doc.status}
+    results = []
+    for f in file:
+        try:
+            data = await f.read()
+            p = path or (f.filename or "未命名")
+            with session_scope() as session:
+                doc = ingest_document(session, tenant_id, dep.id, p, f.filename or p, data)
+                log(session, tenant_id, payload.get("user_id"), "upload", "document",
+                    doc.id, detail=p,
+                    result="ok" if doc.status == "ready" else "failed")
+                session.commit()
+            results.append({"id": doc.id, "path": p, "status": doc.status})
+        except Exception as e:
+            results.append({"path": getattr(f, "filename", "?"), "error": str(e)[:200]})
+    return results
 
 
 @router.patch("/docs/{doc_id}")

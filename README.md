@@ -1,20 +1,48 @@
 # AgentDocSpace 云端文档空间
 
-面向 agent 工具的云端文档空间：文档在云端，agent 通过 MCP 用类 shell 方式（list/read/search）按需读取。
+面向 agent 工具的云端文档空间：文档在云端，agent 通过 MCP 用类 shell 方式（list/read/search）按需读取，管理后台（Vue3）负责人员、文档与审计。
 
-## 快速开始（M1）
+**特性**：
+- 多租户文档仓库：部门隔离 + 共享区；管理员 / 部门管理员 / 普通用户三级角色（用户可逻辑删除）
+- 归一化管线：11 种格式（txt/md/pdf/docx/pptx/xlsx/doc/ppt/xls/图片）→ 统一可读视图
+- MCP 服务：8 个工具（类 shell 读取 + 全文搜索 + 视觉理解 + 问答对 + 知识库写回）
+- llmwiki 知识库：`write_doc` 写回通道 + 适配版 skill 包 + WIKI 弹窗向导
+- 管理后台：文档树、用户/密钥、审计留痕、用量统计、备份恢复升级
+- Docker Compose 一键私有化交付
 
-```bash
-docker compose up -d                       # 启动 MySQL + MinIO
-pip install -r requirements.txt
-PYTHONPATH=src python -m scripts.init_db    # 建表 + 演示数据（打印 API key）
-PYTHONPATH=src python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
-PYTHONPATH=src uvicorn docspace.main:app --port 8000   # 启动 MCP 服务
-```
+---
 
-> `PYTHONPATH=src` 是为未安装包时也能导入 `src/` 下的 `docspace`；scripts 脚本内部已自行加入 `src` 到 `sys.path`，此前缀仅 uvicorn 启动需要。
+## 一、使用指南
 
-agent 侧 MCP 配置：
+### 1.1 角色与权限
+
+| 角色 | 权限 |
+|---|---|
+| admin（超管） | 租户内全部部门；可登录管理后台 |
+| dept_admin（部门管理员） | 指定部门（可多个）+ 共享区；可登录管理后台，可见范围全链路收窄 |
+| user（普通用户） | 所属唯一部门 + 共享区；**不可登录后台**（登录返回 403，走 MCP） |
+| vendor（厂商） | 跨租户；需先「进入客户实例」才能访问客户 API |
+
+- 共享区（is_shared 部门）对所有用户自动可见
+- 停用/删除用户：立即吊销 API key、断开 MCP 通道；逻辑删除后用户名可重建
+
+### 1.2 管理后台
+
+地址：开发模式 `http://localhost:5173`，交付部署 `http://<服务器>:<DOCSPACE_PORT>`。
+
+| 页面 | 功能 |
+|---|---|
+| 工作台 | 统计卡：文档/部门/用户/存储用量 |
+| 文档 | 树形目录（部门 → 目录 → _wiki → 文档）、模糊搜索、上传（单文件/文件夹批量）、下载源文件、可导出标记 |
+| 用户 | 新建/编辑/删除用户 + 密钥管理（API key 明文只显示一次）、角色三态部门控件 |
+| Q&A | 问答对库与命中统计 |
+| 审计 | MCP 调用与后台操作留痕，按操作筛选 |
+| 用量 | 调用计数 + 带宽采样 + 按部门存储柱状 |
+| 厂商 | 客户实例列表、进入实例切换 token |
+
+### 1.3 agent 接入（MCP）
+
+MCP 端点：`http://localhost:8000/mcp`（开发）或 `http://<服务器>:<DOCSPACE_PORT>/mcp`（交付）。agent 侧配置：
 
 ```json
 {
@@ -27,26 +55,123 @@ agent 侧 MCP 配置：
 }
 ```
 
-测试：`python -m pytest`
+API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演示 key），明文只显示一次。
 
-## M5 交付化冒烟验证记录
+**8 个工具**：
 
-- **验证日期**：2026-08-17
-- **环境**：本机 WSL2（真实 MySQL + MinIO；本机无 Docker，Compose/镜像做静态校验）
-- **备份冒烟**（`python -m scripts.backup`）：产物含 `mysql/dump.sql`（16KB 有效 dump）+ `minio/docspace-t1/`（15 对象，仅租户桶，过滤 ragflow）+ `views/`（11 视图文件）+ `config.env` + `manifest.json`
-- **恢复冒烟**：`restore_view_files` 还原 11 个视图文件 ✓；`restore_config` 还原 .env ✓；MySQL/MinIO 恢复提供 `--apply` 开关（默认打印命令）
-- **升级冒烟**（真实 MySQL）：`python -m scripts.upgrade` 补列 + `schema_versions` 记录 `m4`；重复执行幂等（版本仅 1 条）
-- **Docker 交付包**（静态校验通过）：多阶段镜像（node 构建前端 → python 后端 + nginx 托管/反代）、compose 三服务健康检查依赖链、entrypoint（等 MySQL → upgrade → uvicorn + nginx）、生产 `.env.example` 强密码必填
-- **agent 接入包**：`deploy/agent/`（MCP 配置模板 + 使用指令模板含 P5 来源谨慎使用指令 + 安装说明）
-- **坑位记录**：
-  - 备份只应含 `docspace-t*` 租户桶（本机 ragflow 桶被误备后已过滤）
-  - 备份默认携带 `.env`（配置还原依赖）；无 `.env` 时跳过不报错
+| 工具 | 用途 |
+|---|---|
+| `list` | 列出目录/文档树（按当前用户可见范围过滤） |
+| `stat` | 文档元信息（format/size/pages/source_type/confidence） |
+| `read` | 按页（行范围）或 offset/limit 读取内容 |
+| `search` | rg 全文搜索（关键词/正则，带页码） |
+| `describe` | 视觉理解：PDF 页/图片，云端视觉 API（可配置，带缓存） |
+| `find_qa` / `record_qa` | 问答对沉淀与词法命中（引用的文档须全部可见，权限继承） |
+| `write_doc` | **知识库写回专用**：仅允许 `_wiki/` 前缀路径，部门原始文档物理不可覆盖 |
 
-测试：`python -m pytest`（89 passed）；前端 `cd web && npm run build`
+权限模型：所有工具经服务层做 路径 → 部门 → 可见性 校验，越权抛错；vendor 全租户可见，其余角色按部门收窄。
+
+### 1.4 llmwiki 知识库（写回工作流）
+
+1. 管理后台「文档」页 → 进入某部门 → 点《WIKI》弹窗
+2. 填写主题、分类框架、提炼要求 → 生成提示词 → 复制或下载（附带适配版 skill 包 `docspace-llmwiki-skill.zip`）
+3. 在本地 agent（Claude Code 等，已连接 docspace MCP）中运行该提示词
+4. agent 检查现状：知识库不存在 → 初始化 `部门/_wiki/`（AGENTS.md + 10-知识点库/ + 20-知识索引/ + 30-维护记录/）；已存在 → **配置检查-征询**——分类框架/提炼要求与现有 AGENTS.md 不一致时停下，由管理员选择「沿用现有配置」或「采用本次配置」（后者会更新 AGENTS.md 元信息头 + 登记变更 + 增量重写存量页，重归类走「移动」约定：新路径写完整内容 + 旧路径改跳转说明）
+5. 之后任意 agent 问答/写作先查知识库（Query 工作流：find_qa → 索引 → 知识点页 → 原文核实）
+
+一部门一库：知识库 = `部门/_wiki/` 根，主题仅为 AGENTS.md 描述字段。
 
 ---
 
-# 项目总览（M1–M5 全部完成）
+## 二、部署
+
+### 2.1 开发机直跑
+
+**系统依赖**（M2/M3 引入）：`ripgrep`（search）、`poppler-utils`（PDF 页渲染）、LibreOffice（doc/ppt/xls 老格式转换）：
+
+```bash
+sudo apt install ripgrep poppler-utils libreoffice-writer libreoffice-calc libreoffice-impress
+```
+
+**基础设施 + 初始化 + 启动**：
+
+```bash
+docker compose up -d                       # 启动 MySQL + MinIO（无 Docker 时也可用已有实例，见 .env）
+
+pip install -r requirements.txt
+PYTHONPATH=src python -m scripts.init_db    # 建表 + 演示数据（打印 API key 与初始账号，明文只显示一次）
+PYTHONPATH=src python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
+
+PYTHONPATH=src uvicorn docspace.main:app --port 8000   # 启动后端（MCP + 后台 API）
+cd web && npm run dev                       # 启动前端（5173，/api 代理到后端）
+```
+
+> `PYTHONPATH=src` 仅为未安装包时能导入 `src/` 下的 `docspace`；scripts 脚本内部已自行加入 `src` 到 `sys.path`。
+
+### 2.2 Docker 交付包（私有化部署）
+
+```bash
+cd deploy
+cp .env.example .env        # 修改所有 CHANGE_ME_STRONG 强密码（必填，缺项 compose 直接报错）
+docker compose up -d --build
+```
+
+- 管理后台：`http://<服务器>:8080`（端口可用 `DOCSPACE_PORT` 修改）
+- MCP 端点：`http://<服务器>:8080/mcp`（Bearer API key）
+- MinIO 控制台：`http://<服务器>:9001`
+
+首次初始化（容器内）：
+
+```bash
+docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据（打印 API key 与初始账号）
+```
+
+> 生产建议自行建库与账号，演示数据仅用于验证。
+
+**内部结构**（了解即可）：多阶段镜像（node 构建前端 → python 后端 + nginx）；nginx 同时托管前端静态文件并反代 `/api/`（不限请求体大小，支持文件夹批量上传）与 `/mcp`（长连接）。启动时 entrypoint 自动等 MySQL 就绪 → 执行 `scripts.upgrade`（幂等建表/补列）→ 起 uvicorn + nginx，**镜像升级后重启容器即完成数据库升级**。数据落在三个命名卷（mysql_data / minio_data / views_data），重装容器不丢数据。
+
+### 2.3 配置项（全部 `DOCSPACE_` 前缀，读 `.env`）
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `DOCSPACE_DB_URL` | mysql+pymysql://docspace:docspace@localhost:3306/docspace | 数据库连接（交付模式由 compose 注入） |
+| `DOCSPACE_MINIO_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_SECURE` | localhost:9000 / docspace / docspace123 / false | 对象存储 |
+| `DOCSPACE_USE_LOCAL_STORAGE` | false | true 时原文件落本地目录（无 MinIO 环境/测试用） |
+| `DOCSPACE_VIEWS_DIR` | .views | 可读视图文件目录 |
+| `DOCSPACE_ADMIN_SECRET` | dev 默认值 | 管理后台 JWT 签名密钥，**生产必须覆盖** |
+| `DOCSPACE_VISION_BASE_URL` / `_API_KEY` / `_MODEL` | 空 / 空 / qwen-vl-max | describe 视觉 API（OpenAI 兼容端点，不配置则 describe 返回降级提示） |
+
+---
+
+## 三、备份 / 恢复 / 升级
+
+```bash
+# 开发模式
+python -m scripts.backup                                    # 备份（MySQL dump + MinIO 租户桶 + 视图 + .env）
+python -m scripts.restore --backup <备份目录> --apply       # 恢复（默认只打印命令不执行）
+python -m scripts.upgrade                                   # 升级（幂等：建新表/补列/schema_versions 记录版本）
+
+# 交付模式（容器内）
+docker compose exec docspace python -m scripts.backup --outdir /data/backups
+docker compose exec docspace python -m scripts.restore --backup /data/backups/<时间戳>
+docker compose exec docspace python -m scripts.upgrade
+```
+
+- 备份只含 `docspace-t*` 租户桶，不误备同 MinIO 实例下其他业务桶
+- 每次启动容器自动跑 `scripts.upgrade`，升级幂等可重复执行
+
+---
+
+## 四、系统依赖与能力边界
+
+- `ripgrep`（search）、`poppler-utils`（PDF 渲染）、LibreOffice（老格式转换）为系统依赖：Docker 镜像已内置，开发机需自行安装
+- OCR 未安装：扫描件/纯图片文档暂保持 pending，`read` 返回明确提示（视觉理解可用 `describe` 工具）
+- 视觉理解模型 = `qwen-vl-max` 系（不是图像生成模型）
+- P5 谨慎规则：`read`/`describe`/知识库页面均标注来源（native_text / extracted / 视觉模型解读），涉及金额/日期/条款等关键信息须回读原文核实
+
+---
+
+## 五、项目总览
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -66,7 +191,20 @@ agent 侧 MCP 配置：
 
 - 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（图片提取已就绪，`extract_images` 返回 `url` 占位字段，资源访问地址 + 鉴权方案待阶段 B 设计）
 
-## M9 用户管理改造冒烟验证记录
+---
+
+## 六、测试
+
+```bash
+python -m pytest            # 全量（当前 152 passed；conftest 强制本地存储，无需 MySQL/MinIO）
+cd web && npm run build     # 前端构建（zip 进 dist）
+```
+
+---
+
+## 附录：冒烟验证记录（M1–M9）
+
+### M9 用户管理改造冒烟验证记录
 
 - **验证日期**：2026-08-18
 - **环境**：本机 WSL2（sqlite 内存测试 + 前端构建）
@@ -78,7 +216,7 @@ agent 侧 MCP 配置：
 - **前端**：Users.vue 角色三态（超管/部门管理员/普通用户）+ 部门控件三态（超管只读全选 / 部门管理员多选必选 / 普通用户单选必选）+ 删除按钮 + 角色/部门名列；**共享区自动对所有用户可见，不作为「所属部门」列入选择**（前后端双校验，指定共享区 → 400）
 - **测试**：`tests/test_user_management.py`（T1–T9，9 用例）+ 存量用例适配（user 创建须带 1 个部门）；`python -m pytest` 全量 141 passed 无回归
 
-## M8 图片提取与资质归集冒烟验证记录
+### M8 图片提取与资质归集冒烟验证记录
 
 - **验证日期**：2026-08-18
 - **环境**：本机 WSL2（sqlite 内存测试 + 本地存储）
@@ -87,7 +225,7 @@ agent 侧 MCP 配置：
 - **资质归集（`services.collect_qualifications`）**：可见部门文档 → 提取图片 → 逐张视觉判断（固定 prompt，复用 VisionCache 缓存，结果标注来源文档供复核——P5 谨慎规则）→ 结构化清单；同名称+机构跨文档合并去重（sources 记录全部来源）；视觉 API 未配置时跳过并 note，不阻断
 - **测试**：`tests/test_extract_images.py`（T1–T8，16 用例：md5 无损/数量/页码/顺序/权限/边界）+ `tests/test_collect_qualifications.py`（T9–T11 + 兜底，5 用例）；`python -m pytest` 全量 131 passed 无回归
 
-## M7 llmwiki 知识库集成冒烟验证记录
+### M7 llmwiki 知识库集成冒烟验证记录
 
 - **验证日期**：2026-08-18
 - **环境**：本机 WSL2（sqlite 内存测试 + 前端构建）
@@ -96,9 +234,7 @@ agent 侧 MCP 配置：
 - **WIKI 弹窗**：部门/主题/分类框架/提炼要求 + 恢复默认 + 生成提示词（槽位替换 10 项断言全过）+ 复制 + 下载；提示词第二步为**配置检查-征询**（D11 多管理防乱：配置不一致停下征询——沿用现有 / 采用本次并登记变更，AGENTS.md 带元信息头：主题/最后配置更新时间/维护人/配置变更记录，重归类走「移动」约定：新路径写完整内容 + 旧路径改跳转说明）
 - **文档页改造**：el-tree 树形（部门 → 目录 → _wiki 嵌套 → 叶子文档）+ 文件名模糊搜索（全量加载，不分页——2026-08-18 用户实测后取消分页，树形一次渲染完整目录）；`/api/admin/docs` 保留 page/page_size/keyword 可选参数（不传 page 返回全量，兼容旧调用）
 
-测试：`python -m pytest`（110 passed）；前端 `cd web && npm run build`（zip 进 dist）
-
-## M6 管理后台补全冒烟验证记录
+### M6 管理后台补全冒烟验证记录
 
 - **验证日期**：2026-08-17
 - **环境**：本机 WSL2（真实 MySQL + MinIO，后端 54930 端口）
@@ -112,9 +248,8 @@ agent 侧 MCP 配置：
 - **坑位记录**：
   - 下载端点在 `session_scope` 外读取 `doc.original_name`（已加载列属性，无懒加载问题）
   - `original_name` 加入 `/docs` 列表响应，前端下载按钮用它做文件名兜底 `row.path.split('/').pop()`
-- **测试**：`python -m pytest`（96 passed）；前端 `cd web && npm run build`
 
-### 文件夹批量上传冒烟验证（M6 补充）
+### M6 补充：文件夹批量上传冒烟验证
 
 - **验证日期**：2026-08-17；**环境**：本机 WSL2（真实 MySQL + MinIO，后端 54930 端口）
 - **链路**：
@@ -128,9 +263,21 @@ agent 侧 MCP 配置：
   - 图片格式被前端白名单过滤（PaddleOCR 未装，不属"能解析"）；后端 `list[UploadFile]` 天然无数量限制
   - nginx 默认 `client_max_body_size 1m` 会拒绝文件夹批量请求，交付配置 `/api/` 块已加 `client_max_body_size 0`（`deploy/nginx.conf` + `test_deploy.py` 静态校验）
   - python-multipart 对文件名含 `/` 按原始字节解析，`test_upload_filename_with_subdir` 为该路径的回归锚点
-- **测试**：`python -m pytest`（102 passed）；前端 `cd web && npm run build`
 
-## M4 管理后台冒烟验证记录
+### M5 交付化冒烟验证记录
+
+- **验证日期**：2026-08-17
+- **环境**：本机 WSL2（真实 MySQL + MinIO；本机无 Docker，Compose/镜像做静态校验）
+- **备份冒烟**（`python -m scripts.backup`）：产物含 `mysql/dump.sql`（16KB 有效 dump）+ `minio/docspace-t1/`（15 对象，仅租户桶，过滤 ragflow）+ `views/`（11 视图文件）+ `config.env` + `manifest.json`
+- **恢复冒烟**：`restore_view_files` 还原 11 个视图文件 ✓；`restore_config` 还原 .env ✓；MySQL/MinIO 恢复提供 `--apply` 开关（默认打印命令）
+- **升级冒烟**（真实 MySQL）：`python -m scripts.upgrade` 补列 + `schema_versions` 记录 `m4`；重复执行幂等（版本仅 1 条）
+- **Docker 交付包**（静态校验通过）：多阶段镜像（node 构建前端 → python 后端 + nginx 托管/反代）、compose 三服务健康检查依赖链、entrypoint（等 MySQL → upgrade → uvicorn + nginx）、生产 `.env.example` 强密码必填
+- **agent 接入包**：`deploy/agent/`（MCP 配置模板 + 使用指令模板含 P5 来源谨慎使用指令 + 安装说明）
+- **坑位记录**：
+  - 备份只应含 `docspace-t*` 租户桶（本机 ragflow 桶被误备后已过滤）
+  - 备份默认携带 `.env`（配置还原依赖）；无 `.env` 时跳过不报错
+
+### M4 管理后台冒烟验证记录
 
 - **验证日期**：2026-08-17
 - **环境**：本机 WSL2（MySQL + MinIO；管理后台前端 Vue3 + Element Plus 于 `web/`，`npm run build` 通过）
@@ -152,9 +299,7 @@ agent 侧 MCP 配置：
   - 审计中间件必须包在 Auth **内层**（外层读取 current_user 时已被 reset）
   - 主应用重构为 FastAPI：MCP 子应用 `mount("/")`（收到完整 `/mcp` 路径），lifespan 手动合并
 
-测试：`python -m pytest`（78 passed）；前端 `cd web && npm run build`
-
-## M3 搜索与复用层冒烟验证记录
+### M3 搜索与复用层冒烟验证记录
 
 - **验证日期**：2026-08-17
 - **环境**：本机 WSL2（MySQL + MinIO + LibreOffice；M3 新增系统依赖 `ripgrep`（rg，搜索）与 `poppler-utils`（pdftoppm，PDF 页渲染）；视觉 API 复用本机 jarvis 配置的阿里云百炼 OpenAI 兼容端点 + `qwen-vl-max`，key 仅存 `.env`（gitignore））
@@ -178,9 +323,7 @@ agent 侧 MCP 配置：
   - describe 的视觉模型 ≠ 图像生成模型：jarvis 的 `OPENAI_IMAGE_MODEL`（qwen-image-2.0）是生成模型，视觉理解须用 `qwen-vl-max` 系
   - 新表补建用 `Base.metadata.create_all(get_engine())`（幂等，不重复 seed）
 
-测试：`python -m pytest`（59 passed）
-
-## M2 归一化管线冒烟验证记录
+### M2 归一化管线冒烟验证记录
 
 - **验证日期**：2026-08-17
 - **环境**：本机 WSL2（MySQL `root/root@127.0.0.1:3306` + MinIO `root/root@1234@127.0.0.1:9000` + LibreOffice `apt install libreoffice-writer/calc/impress`，阿里云 apt 源）
@@ -202,9 +345,7 @@ agent 侧 MCP 配置：
   - 视图文件行号 == 内容行号（页间连续写入）：txt/md 保持 M1 原生路径（`line_count`=split 元素数），pipeline 路径 `line_count`=文件真实行数，两者各自自洽
   - PaddleOCR 未装（用户确认后置）：扫描件/图片暂保持 pending，read 返回明确提示
 
-测试：`python -m pytest`（44 passed）
-
-## M1 冒烟验证记录
+### M1 冒烟验证记录
 
 - **验证日期**：2026-08-17
 - **环境**：本机 WSL2（无 Docker，用本机既有 MySQL 8 `root/root@127.0.0.1:3306` + MinIO `root/root@1234@127.0.0.1:9000`，等价于私有化交付形态；`docker compose` 的 MySQL/MinIO 为交付标准配置）
@@ -222,4 +363,3 @@ agent 侧 MCP 配置：
 - **坑位记录**（供后续维护参考）：
   - mcp SDK 固定 `>=1.2,<2`：2.0 移除了 `FastMCP`；1.29 的 `streamable_http_app` 的 session manager 每实例只能 `run()` 一次（测试需共享 lifespan）、有状态会话要求先 `initialize`、DNS-rebinding 校验 Host 头（请求须带端口）
   - `FastMCP(..., json_response=True)`：JSON 响应模式，对 Claude Code 等真实客户端兼容
-

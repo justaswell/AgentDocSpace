@@ -56,13 +56,34 @@ agent 侧 MCP 配置：
 | M4 管理后台 | 双面板（客户/厂商）+ 密钥管理 + 审计 + 用量带宽（Vue3） | ✅ |
 | M5 交付化 | 备份/恢复/升级 + Docker Compose + agent 接入包 | ✅ |
 | M6 管理后台补全 | 部门管理（列表/新建/删除）+ 下载源文件（不门控，留审计） | ✅ |
+| M7 llmwiki 知识库集成 | write_doc 写回工具 + 适配版 skill 包 + WIKI 弹窗 + 文档树形/分页/搜索 | ✅ |
+| M8 图片提取与资质归集 | 原图提取（PDF/OOXML/老格式）+ document_assets + 资质清单 | ✅ |
 
-**MCP 工具（7）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
+**MCP 工具（8）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc`
 
 ## 待优化项
 
-- 引入 **llmwiki** 与「写文章」skill：让 agent 写作类任务可借助 llmwiki 知识库检索 + 写文章技能，产出高质量文档
-- 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（含图片问答兼容：图片格式文档 png/jpg 因 PaddleOCR 未装保持 pending；`describe` 视觉理解可用；问答对与管理后台 Q&A 页目前无图片展示能力）
+- 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（图片提取已就绪，`extract_images` 返回 `url` 占位字段，资源访问地址 + 鉴权方案待阶段 B 设计）
+
+## M8 图片提取与资质归集冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **环境**：本机 WSL2（sqlite 内存测试 + 本地存储）
+- **原图提取（`services.extract_images`）**：图片文档（png/jpg/webp）直取原文件；PDF 经 `pdfimages -j -png`（JPEG 字节级无损，`-list` 关联真实页码）；docx/pptx/xlsx 经 `zipfile` 解包 `media/`（零新增依赖，自然排序）；doc/ppt/xls 经 LibreOffice 转换复用同源解包。提取物存对象存储 `assets/{doc_id}/{index:04d}.{ext}`，元数据登记 `document_assets` 表（`scripts/upgrade` 幂等建表，版本 m8）
+- **边界与限制**：单文档 100 张 / 50MB，超限截断并标注（`truncated: true`）；提取失败不丢原文档（文档状态不变、无脏元数据）；重复提取重建（文档更新后资产自动同步）；扫描件 PDF 无内嵌图 → 空 + note 提示走 describe
+- **资质归集（`services.collect_qualifications`）**：可见部门文档 → 提取图片 → 逐张视觉判断（固定 prompt，复用 VisionCache 缓存，结果标注来源文档供复核——P5 谨慎规则）→ 结构化清单；同名称+机构跨文档合并去重（sources 记录全部来源）；视觉 API 未配置时跳过并 note，不阻断
+- **测试**：`tests/test_extract_images.py`（T1–T8，16 用例：md5 无损/数量/页码/顺序/权限/边界）+ `tests/test_collect_qualifications.py`（T9–T11 + 兜底，5 用例）；`python -m pytest` 全量 131 passed 无回归
+
+## M7 llmwiki 知识库集成冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **环境**：本机 WSL2（sqlite 内存测试 + 前端构建）
+- **write_doc 工具（第 8 个）**：新建 `_wiki/` 下 md → list/stat/read/search 全链路可见（source_type=native_text，confidence=1.0）；覆盖同 path → doc_id 不变、视图重建、updated_at 刷新；权限：不可见部门 denied；校验：非 md/txt 后缀 / `..` / 空 content / 非 `_wiki/` 前缀（原始文档不可触碰）全部拒绝；审计 action=write_doc 留痕（ok/denied）
+- **适配版 skill 包**：`web/public/docspace-llmwiki-skill.zip`（SKILL.md + AGENTS-template.md + README + references 官方 5 模板原样），构建进 dist 由 nginx 托管，WIKI 弹窗内可直接下载
+- **WIKI 弹窗**：部门/主题/分类框架/提炼要求 + 恢复默认 + 生成提示词（槽位替换 10 项断言全过）+ 复制 + 下载
+- **文档页改造**：el-tree 树形（部门 → 目录 → _wiki 嵌套 → 叶子文档）+ 分页（10/页）+ 文件名模糊搜索；`/api/admin/docs` 新增 page/page_size/keyword 参数，不传 page 保持旧兼容
+
+测试：`python -m pytest`（110 passed）；前端 `cd web && npm run build`（zip 进 dist）
 
 ## M6 管理后台补全冒烟验证记录
 

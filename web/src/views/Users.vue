@@ -117,7 +117,7 @@
     <el-dialog v-model="keyDialog" title="密钥已生成" width="520px" :close-on-click-modal="false">
       <el-alert type="warning" :closable="false" style="margin-bottom: 12px"
                 title="密钥仅显示一次，请立即保存；关闭后无法再次查看" />
-      <el-input :model-value="plainKey" readonly>
+      <el-input :model-value="plainKey" readonly class="plain-key-input">
         <template #append>
           <el-button @click="copyKey">复制</el-button>
         </template>
@@ -238,9 +238,30 @@ async function removeUser(row) {
   load()
 }
 
-async function copyKey() {
-  await navigator.clipboard.writeText(plainKey.value)
-  ElMessage.success('已复制')
+function copyKey() {
+  // 三层降级（同 Docs.vue）：① Clipboard API（安全上下文）→ ② execCommand（http://IP）→ ③ 自动全选 + 提示 Ctrl+C
+  const text = plainKey.value
+  const ok = () => ElMessage.success('已复制')
+  const fallback = () => {
+    try {
+      const tmp = document.createElement('textarea')
+      tmp.value = text
+      tmp.style.cssText = 'position:fixed;opacity:0'
+      document.body.appendChild(tmp)
+      tmp.select()
+      const done = document.execCommand('copy')
+      document.body.removeChild(tmp)
+      if (done) return ok()
+    } catch { /* 继续兜底 */ }
+    const input = document.querySelector('.plain-key-input input')
+    if (input) input.select()
+    ElMessage.warning('复制失败，已帮你全选密钥，请按 Ctrl+C 复制')
+  }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(ok).catch(fallback)
+  } else {
+    fallback()
+  }
 }
 
 async function loadDepts() {

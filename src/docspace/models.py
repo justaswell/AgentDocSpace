@@ -78,6 +78,24 @@ class ReadableView(Base):
     confidence: Mapped[float | None] = mapped_column(nullable=True)
 
 
+class DocumentAsset(Base):
+    """文档图片资源（M8 原图提取）：提取的原始图片元数据。
+    文件存对象存储 assets/{document_id}/{index:04d}.{ext}，跟随原文档生命周期
+    （备份/恢复/删文档一并覆盖，延续 M5 备份模式）。
+    page = 文档内出现位置（PDF 用真实页码，OOXML 按 media 顺序，图片文档恒为 1）。"""
+    __tablename__ = "document_assets"
+    __table_args__ = (UniqueConstraint("document_id", "index"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"))
+    page: Mapped[int] = mapped_column(Integer)
+    index: Mapped[int] = mapped_column(Integer)  # 1-based 提取物序号（存储文件名同号）
+    format: Mapped[str] = mapped_column(String(16))  # png | jpg | gif | emf | wmf | ...
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    mime: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class VisionCache(Base):
     """describe 视觉问答缓存：(tenant, doc, page, prompt_hash) 唯一（复用层①）。"""
     __tablename__ = "vision_cache"

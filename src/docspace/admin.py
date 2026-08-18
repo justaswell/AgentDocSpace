@@ -162,7 +162,7 @@ def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
 
 @router.delete("/docs/{doc_id}")
 def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
-    from docspace.models import ReadableView, VisionCache
+    from docspace.models import DocumentAsset, ReadableView, VisionCache
     from docspace.services import _view_path
 
     tenant_id = _tenant_or_403(payload)
@@ -172,11 +172,20 @@ def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         from docspace.storage import get_storage
+        storage = get_storage()
         try:
-            get_storage().delete(tenant_id, f"docs/{doc.id}")
+            storage.delete(tenant_id, f"docs/{doc.id}")
         except Exception:
             pass
         _view_path(doc.id).unlink(missing_ok=True)
+        # 图片资产跟随原文档生命周期（M8）：删对象存储文件 + 元数据行，避免 FK 报错
+        for asset in session.query(DocumentAsset).filter(
+                DocumentAsset.document_id == doc.id).all():
+            try:
+                storage.delete(doc.tenant_id, f"assets/{doc.id}/{asset.index:04d}.{asset.format}")
+            except Exception:
+                pass
+            session.delete(asset)
         session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
         session.query(VisionCache).filter(VisionCache.document_id == doc.id).delete()
         session.delete(doc)

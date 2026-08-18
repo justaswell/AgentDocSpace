@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m4"
+CURRENT_VERSION = "m8"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:

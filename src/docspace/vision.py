@@ -20,6 +20,28 @@ def _prompt_hash(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
+QUALIFICATION_PROMPT = (
+    "判断这张图片是否属于资质证明文件（资质证书、营业执照、许可证、认证证书等）。"
+    '若是，仅输出 JSON：{"is_qualification": true, "name": "资质名称（简短）", '
+    '"org": "颁发机构", "valid_until": "有效期（没有则留空字符串）"}。'
+    '若不是，仅输出 JSON：{"is_qualification": false}'
+)
+
+
+def _parse_json_answer(answer: str) -> dict | None:
+    """从视觉模型回答中提取 JSON 对象（容错：允许前后有杂散文本）。"""
+    import json
+    import re
+
+    m = re.search(r"\{.*\}", answer, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return None
+
+
 def _page_image_bytes(doc, page: int) -> tuple[bytes, str]:
     """返回 (图像字节, mime)：图片文档直读原文件，PDF 用 pdftoppm 渲染指定页。"""
     from docspace.storage import get_storage
@@ -89,3 +111,45 @@ def describe_page(session, user: UserContext, path: str, page: int, prompt: str)
     return {"path": path, "page": page, "prompt": prompt,
             "answer": answer, "source_type": "vision",
             "cached": False, "note": VISION_NOTE}
+
+
+def judge_qualification(session, tenant_id: int, document_id: int, page: int,
+                        image_bytes: bytes, mime: str) -> dict | None:
+    """图片级资质判断（M8 资质归集）：判断单张图片是否为资质证书/执照。
+
+    固定 prompt（QUALIFICATION_PROMPT）走视觉 API，结果按
+    (tenant, doc, page=图片序号, prompt_hash) 复用 VisionCache 缓存。
+    返回 {"is_qualification": bool, "name", "org", "valid_until"}；
+    视觉 API 未配置或回答无法解析时返回 None（归集层跳过该图，不阻断）。
+    """
+    if not settings.vision_api_key or not settings.vision_base_url:
+        return None
+    prompt_hash = _prompt_hash(QUALIFICATION_PROMPT)
+    cached = (session.query(VisionCache)
+              .filter(VisionCache.tenant_id == tenant_id,
+                      VisionCache.document_id == document_id,
+                      VisionCache.page == page,
+                      VisionCache.prompt_hash == prompt_hash).first())
+    if cached:
+        parsed = _parse_json_answer(cached.answer)
+        return parsed if parsed is not None else None  # 命中缓存但解析失败 → 不再重复调 API
+    b64 = base64.b64encode(image_bytes).decode()
+    payload = {
+        "model": settings.vision_model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": QUALIFICATION_PROMPT},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ],
+        }],
+    }
+    resp = httpx.post(f"{settings.vision_base_url.rstrip('/')}/chat/completions",
+                      headers={"Authorization": f"Bearer {settings.vision_api_key}"},
+                      json=payload, timeout=120)
+    resp.raise_for_status()
+    answer = resp.json()["choices"][0]["message"]["content"]
+    session.add(VisionCache(tenant_id=tenant_id, document_id=document_id,
+                            page=page, prompt_hash=prompt_hash, answer=answer))
+    session.commit()
+    return _parse_json_answer(answer)

@@ -139,6 +139,37 @@ async def test_delete_doc_with_vision_cache(seeded):
                 VisionCache.document_id == doc_id).count() == 0
 
 
+async def test_delete_doc_with_assets(seeded):
+    """删除已提取过图片的文档：须连带清理 document_assets（行 + 对象存储文件），
+    否则 InnoDB 外键报错 → 500（M8 回归）。"""
+    from docspace.auth import resolve_api_key
+    from docspace.models import Department, DocumentAsset
+    from docspace.services import extract_images, ingest_document
+    from docspace.storage import get_storage
+
+    async with _client() as c:
+        t = await _login(c)
+        with session_scope() as s:
+            tech = s.query(Department).filter(Department.name == "技术部").first()
+            doc = ingest_document(s, seeded["tenant_id"], tech.id, "图.png", "图.png",
+                                  b"\x89PNG-fake")
+            doc_id = doc.id
+            extract_images(s, resolve_api_key(seeded["tech_key"]), "技术部/图.png")
+            assert s.query(DocumentAsset).filter(
+                DocumentAsset.document_id == doc_id).count() == 1
+            get_storage().get(seeded["tenant_id"], f"assets/{doc_id}/0001.png")
+        r = await c.delete(f"/api/admin/docs/{doc_id}", headers=_h(t))
+        assert r.status_code == 200
+        with session_scope() as s:
+            assert s.query(Document).get(doc_id) is None
+            assert s.query(DocumentAsset).filter(
+                DocumentAsset.document_id == doc_id).count() == 0
+        # 对象存储资产文件已清理（本地存储 read 应抛 FileNotFoundError）
+        import pytest
+        with pytest.raises(FileNotFoundError):
+            get_storage().get(seeded["tenant_id"], f"assets/{doc_id}/0001.png")
+
+
 async def test_usage_summary(seeded):
     async with _client() as c:
         t = await _login(c)

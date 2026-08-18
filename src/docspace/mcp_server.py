@@ -90,3 +90,30 @@ def describe(page: int, prompt: str, path: str) -> dict:
     with session_scope() as session:
         from docspace.vision import describe_page
         return describe_page(session, user, path, page, prompt)
+
+
+def _audit_write_doc(user: UserContext, path: str, doc_id: int | None,
+                     result: str) -> None:
+    """write_doc 审计留痕（ok/denied/failed，与 upload 同款口径）。"""
+    from docspace.audit import log
+
+    with session_scope() as session:
+        log(session, user.tenant_id, user.user_id, "write_doc", "document",
+            doc_id, detail=path, result=result)
+        session.commit()
+
+
+@mcp.tool(name="write_doc", description="知识库写回（llmwiki）：向部门 _wiki/ 目录写入/覆盖 md/txt 文档。path 必须以 _wiki/ 开头（知识库专用通道），部门原始文档不可写；返回 document_id/created")
+def write_doc(department: str, path: str, content: str) -> dict:
+    user = _user()
+    try:
+        with session_scope() as session:
+            result = services.write_doc(session, user, department, path, content)
+        _audit_write_doc(user, path, result["document_id"], "ok")
+        return result
+    except PermissionError:
+        _audit_write_doc(user, path, None, "denied")
+        raise
+    except Exception:
+        _audit_write_doc(user, path, None, "failed")
+        raise

@@ -48,4 +48,5 @@
 | `describe(page, prompt)` | 云端视觉理解（prompt 自拟），返回标注"视觉解读" |
 | `find_qa(question)` | 问答对缓存命中（零 LLM 成本） |
 | `record_qa(question, doc_ids, ...)` | 沉淀问答对 |
+| `write_doc(department, path, content)` | **知识库写回专用**：向部门 `_wiki/` 目录写入/覆盖 md/txt；`path` 必须以 `_wiki/` 开头，部门原始文档不可写 |
 | `export_asset(path)` | 导出"可导出"标记的原始资产（审计留痕） |

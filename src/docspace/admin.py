@@ -77,17 +77,40 @@ def _tenant_or_403(payload: dict) -> int:
 
 
 @router.get("/docs")
-def list_docs_admin(payload: dict = Depends(_auth_header)):
+def list_docs_admin(page: int | None = None, page_size: int = 10,
+                    keyword: str | None = None, payload: dict = Depends(_auth_header)):
+    """文档列表。不传 page 时保持全量平铺返回（兼容旧调用）；
+    传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。
+    keyword 对 path/original_name 模糊匹配（LIKE，通配符已转义）。"""
+    from sqlalchemy import or_
+
+    if page is not None and page < 1:
+        raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
+    page_size = max(1, min(page_size, 200))
+
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        docs = session.query(Document).filter(Document.tenant_id == tenant_id).all()
+        q = session.query(Document).filter(Document.tenant_id == tenant_id)
+        if keyword:
+            kw = (keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
+            kw = f"%{kw}%"
+            q = q.filter(or_(Document.path.like(kw, escape="\\"),
+                             Document.original_name.like(kw, escape="\\")))
+        total = q.count()
+        if page is not None:
+            q = q.order_by(Document.id.desc())  # 分页需稳定排序：新文档在前
+            q = q.offset((page - 1) * page_size).limit(page_size)
+        docs = q.all()
         dept_name = {d.id: d.name for d in session.query(Department)
                      .filter(Department.tenant_id == tenant_id).all()}
-        return [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
-                 "original_name": d.original_name,
-                 "format": d.format, "size_bytes": d.size_bytes, "status": d.status,
-                 "is_exportable": d.is_exportable,
-                 "updated_at": d.updated_at.isoformat()} for d in docs]
+        items = [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
+                  "original_name": d.original_name,
+                  "format": d.format, "size_bytes": d.size_bytes, "status": d.status,
+                  "is_exportable": d.is_exportable,
+                  "updated_at": d.updated_at.isoformat()} for d in docs]
+        if page is None:
+            return items
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/upload")

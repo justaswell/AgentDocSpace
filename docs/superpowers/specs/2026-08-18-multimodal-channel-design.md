@@ -21,10 +21,12 @@
 |---|---|---|
 | D1 | 资源访问通道 = 后端签名 URL（HMAC token）端点，非 MinIO 直连/presigned | MinIO 不对外；浏览器 `<img>` 无法带 header，URL token 是唯一通用形态；presigned 依赖 MinIO 公网可达且租户桶隔离不可控 |
 | D2 | 新增 2 个 MCP 工具：`get_images` / `collect_qualifications`（8 → 10） | M8 能力纯服务层，agent 不可达；薄封装 + 审计 |
-| D3 | 图片文档上传时即 VLM 转述（固定转述 prompt + VisionCache） | 用户拍板；read 永远有内容，search 可搜；固定 prompt 缓存命中避免重复烧钱 |
+| D3 | 图片文档**与文档内嵌图**均上传时即 VLM 转述（固定转述 prompt + VisionCache，顺序执行） | 用户拍板（图片文档、内嵌图全量）；read 永远有内容，search 可搜（**含图内文字**，如证书编号）；固定 prompt 缓存命中避免重复烧钱 |
 | D4 | 转述文本来源标注新值 `source_type="vision"` | 诚实来源（P5）：视觉模型解读非原文，与 native_text/extracted 区分 |
 | D5 | 转述失败/视觉未配置 → 文档保持 pending，不阻断上传 | 对齐「解析失败不丢原文件」既有原则 |
-| D6 | 存量 pending 图片文档：`scripts/transcribe_images` 手动批量补转述 | 用户选上传即转述，存量不自动烧 API，提供显式命令 |
+| D6 | 存量待转述（pending 图片文档 + 含未转述内嵌图文档）：`scripts/transcribe_images` 手动批量补转述（幂等，只补未转述） | 用户选上传即转述，存量不自动烧 API，提供显式命令 |
+| D7 | 内嵌图转述段落**插入所属页末尾**（ReadableView 页行范围内），标注「视觉模型解读非原文 + 图片索引/格式」 | read(page) 页语义完整（页文本 + 该页图转述）；转述在 ingest 组装时拼入，**不后补改行号**（视图行号架构不动）；search 扫视图文件天然覆盖图内文字 |
+| D8 | 单张图转述失败/视觉未配置 → 该图段落标注跳过（提示可用 describe/get_images 看原图），**不阻断上传**；纯图文档（png/jpg 单图）视觉未配置 → 保持 pending | 对齐「解析失败不丢原文件」；文档有文本则文本可读，不应整文档降级 |
 
 ## 3. 技术设计
 
@@ -49,9 +51,24 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 - 走 services 层权限校验（`_resolve_doc` / `_visible_departments`），越权抛 PermissionError
 - 审计由 AuditMiddleware 通用 JSON-RPC 记录（action=tools/call，自动留痕）
 
-### 3.3 上传即 VLM 转述（D3/D4/D5）
+### 3.3 上传即 VLM 转述（D3/D4/D5/D7/D8）——图片文档 + 内嵌图全量
 
-- **pipeline 新增 image handler**（`IMAGE_FORMATS`：png/jpg/jpeg/webp/gif/bmp/tiff）：原文件字节 → 调 VLM → `Extraction`（文本 = 转述内容）→ 写视图文件 + ReadableView（`source_type="vision"`，confidence 低值）
+**图片文档**（`IMAGE_FORMATS`：png/jpg/jpeg/webp/gif/bmp/tiff）：
+
+- **pipeline 新增 image handler**：原文件字节 → 调 VLM → `Extraction`（文本 = 转述内容）→ 写视图文件 + ReadableView（`source_type="vision"`，confidence 低值）
+
+**文档内嵌图**（PDF/docx/pptx/xlsx/doc/ppt/xls，提取能力 M8 已实现）：
+
+- **视图融合**：ingest 组装视图文件时——解析文本页（现有管线）→ 提取内嵌图（pdfimages / zipfile 解包，M8 逻辑复用）→ 逐张转述 → 按页拼装：每张图在第 N 页 → 该页文本末尾追加转述段落：
+
+```markdown
+（本页图片 {index} 转述——视觉模型解读，非原文，关键信息请查看原图）
+转述内容…（固定转述 prompt 输出：全部文字 + 结构化描述 + 待核实标注）
+```
+
+- 转述失败（API 报错/图超限）→ 该图段落标注「转述失败，可用 describe/get_images 查看原图」，文档仍 ready；视觉 API 未配置 → 内嵌图段落标注跳过（文档文本可读），纯图文档保持 pending（D8）
+- **顺序执行**（每图一次 VLM 调用）；100 张级文档上传耗时分钟级（可接受，用户拍板全量）；并发优化留后续
+- 重复上传/重建幂等：固定转述 prompt + VisionCache 命中，重写视图不重复烧钱
 - **转述 prompt**（固定常量，VisionCache key 的一部分）：
 
 ```
@@ -67,7 +84,7 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 
 ### 3.4 存量补转述（D6）
 
-`scripts/transcribe_images`（幂等）：扫描租户内 pending 图片格式文档 → 逐张转述（走同一链路 + 缓存）→ 只处理未转述的（视图不存在 / source_type != vision）；打印进度与失败列表。
+`scripts/transcribe_images`（幂等）：扫描租户内 **pending 图片格式文档 + 含未转述内嵌图的文档**（document_assets 有记录但视图无转述段落）→ 逐文档转述（走同一链路 + 缓存）→ 重写视图文件 → 只处理未转述的；打印进度与失败列表。
 
 ### 3.5 前端展示（用户拍板 ④ 全做）
 
@@ -83,7 +100,7 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 |---|---|---|
 | T1 通道 | 4 | token 签发/访问 200；过期 403；篡改 403；不可见部门签发拒绝 |
 | T2 工具 | 5 | get_images 清单含可用 url（GET 200）；collect_qualifications 含图片 url；越权 PermissionError；refresh 重建；审计留痕 |
-| T3 转述 | 5 | 上传 png → read 返回转述文本（mock VLM）；source_type=vision + 标注；VisionCache 命中不重复调用；视觉未配置 → pending 降级；search 命中转述文本 |
+| T3 转述 | 8 | 上传 png → read 返回转述文本（mock VLM）；source_type=vision + 标注；VisionCache 命中不重复调用；视觉未配置 → pending 降级；search 命中转述文本；**PDF 内嵌图 → read(该页) 含图转述段落 + search 命中图内文字（mock 返回证书编号）；单图转述失败 → 段落标注跳过且文档仍 ready；内嵌图文档视觉未配置 → 段落跳过但文本可读** |
 | T4 存量 | 2 | transcribe_images 幂等（只补未转述）；失败列表打印 |
 | T5 后台 | 3 | /api/admin/docs/{id}/assets 权限（越权 403）；前端构建通过；Q&A 页图片渲染 |
 | 回归 | 全量 | `python -m pytest`（当前 152 passed 无回归） |
@@ -105,5 +122,5 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 ## 7. 范围外（本期不做）
 
 - OCR（PaddleOCR）——VLM 转述替代，永不引入
-- 图片直传 agent 文件系统 / 视频提取 / 音频转述
-- 文档内嵌图的 VLM 批量解读（describe 按需调用维持现状）
+- 视频提取 / 音频转述（URL 通道仅覆盖图片资源）
+- 图片直传 agent 文件系统——**已被 ① URL 通道覆盖**：agent GET 签名 URL → HTTP 下载到本地（curl 等）即可，服务端无「直传 agent」通道概念

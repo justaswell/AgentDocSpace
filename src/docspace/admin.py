@@ -535,9 +535,15 @@ def clear_qa(payload: dict = Depends(_auth_header)):
 
 @router.get("/audit")
 def list_audit(action: str | None = None, user_id: int | None = None,
-               limit: int = 100, payload: dict = Depends(_auth_header)):
+               page: int | None = None, page_size: int = 15, limit: int = 100,
+               payload: dict = Depends(_auth_header)):
+    """审计日志。不传 page 时保持旧行为（按 limit 截断返回数组，兼容 Dashboard）；
+    传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。"""
     from docspace.models import AuditLog
 
+    if page is not None and page < 1:
+        raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
+    page_size = max(1, min(page_size, 200))
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         q = session.query(AuditLog).filter(AuditLog.tenant_id == tenant_id)
@@ -545,7 +551,16 @@ def list_audit(action: str | None = None, user_id: int | None = None,
             q = q.filter(AuditLog.action == action)
         if user_id:
             q = q.filter(AuditLog.user_id == user_id)
-        rows = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).all()
+        q = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        if page is not None:
+            total = q.count()
+            rows = q.offset((page - 1) * page_size).limit(page_size).all()
+            items = [{"id": r.id, "user_id": r.user_id, "action": r.action,
+                      "object_type": r.object_type, "object_id": r.object_id,
+                      "detail": r.detail, "result": r.result,
+                      "created_at": r.created_at.isoformat()} for r in rows]
+            return {"items": items, "total": total, "page": page, "page_size": page_size}
+        rows = q.limit(limit).all()
         return [{"id": r.id, "user_id": r.user_id, "action": r.action,
                  "object_type": r.object_type, "object_id": r.object_id,
                  "detail": r.detail, "result": r.result,

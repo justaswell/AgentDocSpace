@@ -2,7 +2,7 @@
   <div>
     <el-card>
       <div class="toolbar">
-        <el-select v-model="action" placeholder="操作类型" clearable style="width: 150px" @change="load">
+        <el-select v-model="action" placeholder="操作类型" clearable style="width: 150px" @change="onActionChange">
           <el-option v-for="a in actions" :key="a" :label="a" :value="a" />
         </el-select>
         <el-button @click="load">查询</el-button>
@@ -19,6 +19,11 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination style="margin-top: 12px; justify-content: flex-end"
+                     layout="total, sizes, prev, pager, next" :total="total"
+                     v-model:current-page="currentPage" v-model:page-size="pageSize"
+                     :page-sizes="[10, 15, 20]" background
+                     @size-change="load" @current-change="load" />
     </el-card>
   </div>
 </template>
@@ -28,13 +33,23 @@ import { onMounted, ref } from 'vue'
 import api from '../api'
 
 const action = ref('')
-const actions = ['read', 'search', 'describe', 'find_qa', 'record_qa', 'upload', 'download', 'delete', 'key_generate', 'key_revoke']
+const actions = ['read', 'search', 'describe', 'find_qa', 'record_qa', 'upload', 'download', 'delete', 'key_generate', 'key_revoke', 'write_doc', 'user_delete']
 const rows = ref([])
+const currentPage = ref(1)
+const pageSize = ref(15)
+const total = ref(0)
 
 async function load() {
-  const params = action.value ? { action: action.value } : {}
+  const params = { page: currentPage.value, page_size: pageSize.value }
+  if (action.value) params.action = action.value
   const { data } = await api.get('/audit', { params })
-  rows.value = data
+  rows.value = data.items || []
+  total.value = data.total ?? rows.value.length
+}
+
+function onActionChange() {
+  currentPage.value = 1
+  load()
 }
 
 onMounted(load)

@@ -173,6 +173,31 @@ async def test_delete_doc_with_assets(seeded):
             get_storage().get(seeded["tenant_id"], f"assets/{doc_id}/0001.png")
 
 
+async def test_audit_pagination(seeded):
+    """审计日志分页：page/page_size 返回 items+total；不传 page 保持数组兼容。"""
+    async with _client() as c:
+        t = await _login(c)
+        with session_scope() as s:
+            from docspace.audit import log
+            for i in range(5):
+                log(s, seeded["tenant_id"], 1, "read", "document", i)
+            s.commit()
+        # 分页模式
+        r = await c.get("/api/admin/audit?page=1&page_size=2", headers=_h(t))
+        assert r.status_code == 200
+        data = r.json()
+        assert set(data.keys()) == {"items", "total", "page", "page_size"}
+        assert data["total"] >= 5 and len(data["items"]) == 2
+        r2 = await c.get("/api/admin/audit?page=2&page_size=2", headers=_h(t))
+        assert r2.status_code == 200 and len(r2.json()["items"]) == 2
+        # page<1 → 400；page_size 超上限收敛
+        r3 = await c.get("/api/admin/audit?page=0", headers=_h(t))
+        assert r3.status_code == 400
+        # 兼容：不传 page → 数组（Dashboard 用）
+        r4 = await c.get("/api/admin/audit?limit=8", headers=_h(t))
+        assert r4.status_code == 200 and isinstance(r4.json(), list)
+
+
 async def test_usage_summary(seeded):
     async with _client() as c:
         t = await _login(c)

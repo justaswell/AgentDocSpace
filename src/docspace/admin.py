@@ -999,3 +999,252 @@ def vendor_usage(payload: dict = Depends(_auth_header)):
             instances.append({"tenant_id": t.id, "name": t.name,
                               "mcp_calls": calls, "storage_bytes": storage})
         return {"instances": instances}
+
+
+# ---- 资质库（独立部门，权限零特例；admin/vendor/dept_admin 默认可见） ----
+
+
+def _qual_dept_or_403(session, payload: dict) -> Department:
+    """资质库部门；当前用户可见（可见集含资质库）否则 403。"""
+    from docspace.qualifications import ensure_qualification_department
+
+    tenant_id = _tenant_or_403(payload)
+    dept = ensure_qualification_department(session, tenant_id)
+    visible = _visible_dept_ids(session, payload)
+    if visible is not None and dept.id not in visible:
+        raise HTTPException(status_code=403, detail="无资质库访问权限")
+    return dept
+
+
+@router.get("/qualifications")
+def list_qualifications_admin(page: int = 1, page_size: int = 10,
+                              category: str | None = None, domain: str | None = None,
+                              dept: str | None = None, keyword: str | None = None,
+                              expired_only: bool = False,
+                              payload: dict = Depends(_auth_header)):
+    """资质列表（分页 + 类别/领域/来源部门/关键词/仅过期筛选）。"""
+    from datetime import date
+
+    from docspace.models import Qualification
+
+    if page < 1:
+        raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
+    page_size = max(1, min(page_size, 200))
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+        q = (session.query(Qualification)
+             .filter(Qualification.tenant_id == tenant_id,
+                     Qualification.status == "active"))
+        if category:
+            q = q.filter(Qualification.category == category)
+        if domain:
+            q = q.filter(Qualification.domain == domain)
+        if keyword:
+            q = q.filter(Qualification.name.like(f"%{keyword}%"))
+        if expired_only:
+            q = q.filter(Qualification.valid_until.is_not(None),
+                         Qualification.valid_until < date.today())
+        total = q.count()
+        q = q.order_by(Qualification.id.desc())
+        q = q.offset((page - 1) * page_size).limit(page_size)
+        rows = q.all()
+        # 来源信息（部门名/文档路径）+ 缩略图
+        dept_name = {d.id: d.name for d in session.query(Department)
+                     .filter(Department.tenant_id == tenant_id).all()}
+        doc_info = {}
+        from docspace.models import Document as _Doc
+        for d in session.query(_Doc).filter(
+                _Doc.id.in_([r.document_id for r in rows] or [0])).all():
+            doc_info[d.id] = {"path": d.path, "dept": dept_name.get(d.department_id, "?")}
+        from docspace.models import DocumentAsset
+        from docspace.services import sign_asset_url
+        thumb = {}
+        for row in rows:
+            a = (session.query(DocumentAsset)
+                 .filter(DocumentAsset.document_id == row.document_id,
+                         DocumentAsset.index == (row.asset_index or 1)).first())
+            if a is not None:
+                thumb[(row.document_id, row.asset_index or 1)] = sign_asset_url(a)
+        items = [{
+            "id": r.id, "name": r.name, "category": r.category, "domain": r.domain,
+            "org": r.org, "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+            "source_type": r.source_type,
+            "source": ("手动上传" if r.source_type == "manual"
+                       else f"{doc_info.get(r.document_id, {}).get('dept', '?')}/"
+                            f"{doc_info.get(r.document_id, {}).get('path', '?')}"),
+            "document_id": r.document_id,
+            "thumb_url": thumb.get((r.document_id, r.asset_index or 1)),
+            "expired": bool(r.valid_until and r.valid_until < date.today()),
+            "created_at": r.created_at.isoformat(),
+        } for r in rows]
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+@router.post("/qualifications/parse")
+async def parse_qualification_upload(file: UploadFile = File(...),
+                                     payload: dict = Depends(_auth_header)):
+    """手动上传解析预填：图片 → OCR→LLM/VLM 兜底 → 预填字段（不落库）。"""
+    from docspace.qualifications import parse_image_qualification
+
+    _tenant_or_403(payload)
+    data = await file.read()
+    mime = file.content_type or "image/png"
+    prefilled = parse_image_qualification(data, mime)
+    return {"prefilled": prefilled}
+
+
+@router.post("/qualifications")
+async def create_qualification(file: UploadFile = File(...),
+                               name: str = Form(""), category: str = Form(""),
+                               domain: str = Form(""), org: str = Form(""),
+                               valid_until: str = Form(""),
+                               payload: dict = Depends(_auth_header)):
+    """手动上传资质：资质库部门下建图片文档（走上传管线）+ manual 资质记录。"""
+    from docspace.qualifications import ensure_qualification_department
+    from docspace.services import ingest_document
+
+    tenant_id = _tenant_or_403(payload)
+    data = await file.read()
+    fname = file.filename or "资质.png"
+    if not name.strip():
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    if category not in ("营业执照", "许可证", "认证证书", "其他"):
+        raise HTTPException(status_code=400, detail="类别无效")
+    with session_scope() as session:
+        dept = _qual_dept_or_403(session, payload)
+        try:
+            doc = ingest_document(session, tenant_id, dept.id, fname, fname, data)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"上传失败: {e}")
+        vd = None
+        if valid_until.strip():
+            from datetime import date
+            try:
+                vd = date.fromisoformat(valid_until.strip()[:10])
+            except ValueError:
+                raise HTTPException(status_code=400, detail="有效期格式应为 YYYY-MM-DD")
+        from docspace.models import Qualification
+        q = Qualification(
+            tenant_id=tenant_id, department_id=dept.id, source_type="manual",
+            document_id=doc.id, page=1, seq=1, asset_index=1,
+            name=name.strip(), category=category,
+            domain=domain.strip() or None, org=org.strip() or None, valid_until=vd)
+        session.add(q)
+        session.commit()
+        return {"id": q.id, "name": q.name, "category": q.category}
+
+
+@router.delete("/qualifications/{qid}")
+def delete_qualification(qid: int, payload: dict = Depends(_auth_header)):
+    """软删资质（重跑不复活）。"""
+    from docspace.models import Qualification
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+        q = (session.query(Qualification)
+             .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+        if q is None:
+            raise HTTPException(status_code=404, detail="资质不存在")
+        q.status = "deleted"
+        session.commit()
+        from docspace.qualifications import refresh_wiki_category_pages
+        refresh_wiki_category_pages(session, tenant_id)
+        session.commit()
+        return {"ok": True}
+
+
+@router.post("/qualifications/recollect")
+def recollect_qualifications(body: dict, payload: dict = Depends(_auth_header)):
+    """手动重跑归集（department 部门名 / path 文档路径 可选，留空=可见部门全部）。"""
+    from docspace.qualifications import sync_qualifications
+
+    tenant_id = _tenant_or_403(payload)
+    dept_name = (body.get("department") or "").strip() or None
+    path = (body.get("path") or "").strip() or None
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+        # 可见部门 = 后台可见集（_visible_dept_ids 已含资质库），排除资质库部门自身
+        visible = _visible_dept_ids(session, payload)
+        dept_q = session.query(Department).filter(Department.tenant_id == tenant_id)
+        if visible is not None:
+            dept_q = dept_q.filter(Department.id.in_(visible))
+        depts = [d for d in dept_q.all() if not d.is_qualification]
+        if dept_name is not None:
+            depts = [d for d in depts if d.name == dept_name]
+            if not depts:
+                raise HTTPException(status_code=404, detail=f"部门不存在: {dept_name}")
+        count = 0
+        for d in depts:
+            q = session.query(Document).filter(
+                Document.tenant_id == tenant_id, Document.department_id == d.id,
+                Document.status == "ready")
+            if path is not None:
+                q = q.filter(Document.path == path)
+            for doc in q.all():
+                sync_qualifications(session, doc)
+                count += 1
+        session.commit()
+        from docspace.qualifications import refresh_wiki_category_pages
+        refresh_wiki_category_pages(session, tenant_id)
+        session.commit()
+        return {"ok": True, "documents": count}
+
+
+@router.get("/qualifications/members")
+def list_qual_members(payload: dict = Depends(_auth_header)):
+    """资质库部门成员（UserDepartment 授权）+ 全部候选用户（仅 admin/vendor 可管理）。"""
+    from docspace.models import Qualification  # noqa: F401（确保表已建）
+    from docspace.models import User as _User, UserDepartment as _UD
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        dept = _qual_dept_or_403(session, payload)
+        member_ids = {ud.user_id for ud in session.query(_UD)
+                      .filter(_UD.department_id == dept.id).all()}
+        users = (session.query(_User)
+                 .filter(_User.tenant_id == tenant_id, _User.is_deleted.is_(False))
+                 .order_by(_User.username).all())
+        items = [{"id": u.id, "username": u.username, "role": u.role,
+                  "is_member": u.id in member_ids} for u in users]
+        return {"dept_id": dept.id, "members": items}
+
+
+@router.post("/qualifications/members")
+def add_qual_member(body: dict, payload: dict = Depends(_auth_header)):
+    if payload.get("role") not in ("admin", "vendor_admin"):
+        raise HTTPException(status_code=403, detail="仅超管/厂商可管理资质库成员")
+    from docspace.models import User as _User, UserDepartment as _UD
+
+    uid = body.get("user_id")
+    if not uid:
+        raise HTTPException(status_code=400, detail="user_id 必填")
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        dept = _qual_dept_or_403(session, payload)
+        u = (session.query(_User).filter(
+            _User.id == uid, _User.tenant_id == tenant_id,
+            _User.is_deleted.is_(False)).first())
+        if u is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if not session.query(_UD).filter(_UD.user_id == uid,
+                                         _UD.department_id == dept.id).first():
+            session.add(_UD(user_id=uid, department_id=dept.id))
+            session.commit()
+        return {"ok": True, "username": u.username}
+
+
+@router.delete("/qualifications/members/{uid}")
+def remove_qual_member(uid: int, payload: dict = Depends(_auth_header)):
+    if payload.get("role") not in ("admin", "vendor_admin"):
+        raise HTTPException(status_code=403, detail="仅超管/厂商可管理资质库成员")
+    from docspace.models import UserDepartment as _UD
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        dept = _qual_dept_or_403(session, payload)
+        session.query(_UD).filter(_UD.user_id == uid,
+                                  _UD.department_id == dept.id).delete()
+        session.commit()
+        return {"ok": True}

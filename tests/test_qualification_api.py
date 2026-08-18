@@ -1,0 +1,83 @@
+"""Task 6: 资质后台 API。"""
+import io
+
+from fastapi.testclient import TestClient
+
+from docspace.db import get_engine, init_engine, session_scope
+from docspace.main import create_app
+from docspace.models import Base, Department, Document, Tenant
+from docspace.seed import seed_demo
+
+
+def _client():
+    app = create_app()
+    with session_scope() as session:
+        seed_demo(session)  # 演示账号固定：admin / admin123
+        session.commit()
+    c = TestClient(app)
+    r = c.post("/api/admin/login", json={"username": "admin", "password": "admin123"})
+    assert r.status_code == 200
+    return c, {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def test_qualification_list_empty(tmp_path):
+    init_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(get_engine())
+    c, h = _client()
+    r = c.get("/api/admin/qualifications", headers=h)
+    assert r.status_code == 200
+    assert r.json() == {"items": [], "total": 0, "page": 1, "page_size": 10}
+
+
+def test_manual_upload(tmp_path, monkeypatch):
+    import docspace.qualifications as qual_mod
+    init_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(get_engine())
+    monkeypatch.setattr(qual_mod, "parse_image_qualification",
+                        lambda img, mime: {"name": "营业执照", "category": "营业执照",
+                                           "domain": "工商", "org": "市监局",
+                                           "valid_until": "2027-12-31"})
+    c, h = _client()
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), (30, 120, 200)).save(buf, "PNG")
+    r = c.post("/api/admin/qualifications",
+               headers=h, files={"file": ("证书.png", buf.getvalue(), "image/png")},
+               data={"name": "营业执照", "category": "营业执照", "domain": "工商",
+                     "org": "市监局", "valid_until": "2027-12-31"})
+    assert r.status_code == 200
+    r = c.get("/api/admin/qualifications", headers=h)
+    assert r.json()["total"] == 1
+    item = r.json()["items"][0]
+    assert item["source_type"] == "manual" and item["name"] == "营业执照"
+
+
+def test_delete_and_recollect(tmp_path, monkeypatch):
+    import docspace.qualifications as qual_mod
+    init_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(get_engine())
+    monkeypatch.setattr(qual_mod, "judge_page",
+                        lambda session, doc, page, text: [{"is_qualification": True,
+                                                           "category": "许可证",
+                                                           "domain": "安全", "name": "安全生产许可证",
+                                                           "org": "", "valid_until": "", "confidence": "high"}])
+    c, h = _client()
+    # 造一个 collect 记录（直接落库）
+    with session_scope() as session:
+        tid = session.query(Tenant).first().id
+        tech = session.query(Department).filter(Department.name == "技术部").first()
+        from docspace.services import ingest_document
+        doc = ingest_document(session, tid, tech.id, "许可.md", "许可.md",
+                              "安全生产许可证 编号 123".encode("utf-8"))
+        session.commit()
+        doc_id = doc.id
+    r = c.post("/api/admin/qualifications/recollect", headers=h,
+               json={"path": "许可.md"})
+    assert r.status_code == 200
+    r = c.get("/api/admin/qualifications", headers=h)
+    assert r.json()["total"] == 1 and r.json()["items"][0]["source_type"] == "collect"
+    qid = r.json()["items"][0]["id"]
+    r = c.delete(f"/api/admin/qualifications/{qid}", headers=h)
+    assert r.status_code == 200
+    r = c.get("/api/admin/qualifications", headers=h)
+    assert r.json()["total"] == 0  # 软删后列表不返回

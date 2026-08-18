@@ -146,8 +146,8 @@ async def test_dept_admin_cannot_assign_invisible(seeded):
         assert r3.status_code == 200
 
 
-# ---- ④ 普通用户 0/2 个部门 400 ----
-async def test_user_requires_exactly_one_dept(seeded):
+# ---- ④ 普通用户 0 个部门 400；多部门合法 ----
+async def test_user_requires_at_least_one_dept(seeded):
     async with _client() as c:
         token = await _login(c)
         with session_scope() as s:
@@ -159,7 +159,7 @@ async def test_user_requires_exactly_one_dept(seeded):
         r2 = await c.patch(f"/api/admin/users/{uid}",
                            json={"department_ids": [tech_id, 999999]},
                            headers=_h(token))
-        assert r2.status_code == 400  # 数量 ≠1 → 400（先于「部门不存在」）
+        assert r2.status_code == 403  # 含不可见部门（999999 不在操作者可见集）→ 403
 
 
 # ---- ⑤ 共享区指定 400 ----

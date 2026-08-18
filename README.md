@@ -59,6 +59,10 @@ agent 侧 MCP 配置：
 
 **MCP 工具（7）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
 
+## 待优化项
+
+- 引入 **llmwiki** 与「写文章」skill：让 agent 写作类任务可借助 llmwiki 知识库检索 + 写文章技能，产出高质量文档
+
 ## M6 管理后台补全冒烟验证记录
 
 - **验证日期**：2026-08-17

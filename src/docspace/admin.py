@@ -102,14 +102,16 @@ def dashboard(payload: dict = Depends(_auth_header)):
         if tenant_id is None:  # 厂商视角需指定租户，暂返回全局统计
             docs = session.query(Document).count()
             depts = session.query(Department).count()
-            users = session.query(User).count()
+            # M9：使用用户数不含逻辑删除账号（已删账号任何入口不可见）
+            users = session.query(User).filter(User.is_deleted.is_(False)).count()
             storage = session.query(Document).with_entities(
                 func.sum(Document.size_bytes)).scalar() or 0
             return {"documents": docs, "departments": depts, "users": users,
                     "storage_bytes": storage}
         docs = session.query(Document).filter(Document.tenant_id == tenant_id).count()
         depts = session.query(Department).filter(Department.tenant_id == tenant_id).count()
-        users = session.query(User).filter(User.tenant_id == tenant_id).count()
+        users = session.query(User).filter(
+            User.tenant_id == tenant_id, User.is_deleted.is_(False)).count()
         storage = (session.query(func.sum(Document.size_bytes))
                    .filter(Document.tenant_id == tenant_id).scalar()) or 0
         return {"documents": docs, "departments": depts, "users": users,

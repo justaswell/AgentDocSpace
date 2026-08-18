@@ -173,6 +173,22 @@ async def test_delete_doc_with_assets(seeded):
             get_storage().get(seeded["tenant_id"], f"assets/{doc_id}/0001.png")
 
 
+async def test_dashboard_users_exclude_deleted(seeded):
+    """工作台「使用用户数」不含逻辑删除账号（M9 回归）。"""
+    async with _client() as c:
+        t = await _login(c)
+        r = await c.get("/api/admin/dashboard", headers=_h(t))
+        assert r.status_code == 200
+        before = r.json()["users"]
+        # 删除一个用户后计数减 1
+        with session_scope() as s:
+            uid = s.query(User).filter(User.username == "legal1").first().id
+        r2 = await c.delete(f"/api/admin/users/{uid}", headers=_h(t))
+        assert r2.status_code == 200
+        r3 = await c.get("/api/admin/dashboard", headers=_h(t))
+        assert r3.json()["users"] == before - 1
+
+
 async def test_audit_pagination(seeded):
     """审计日志分页：page/page_size 返回 items+total；不传 page 保持数组兼容。"""
     async with _client() as c:

@@ -29,7 +29,13 @@ def _overlap(q1: str, q2: str) -> float:
 
 def record_qa(session: Session, user: UserContext, question: str, doc_ids: list[int],
               answer_summary: str = "", snippet: str = "") -> dict:
-    """沉淀问答对：引用的文档须全部在用户可见范围内（权限继承）。"""
+    """沉淀问答对：引用的文档须全部在用户可见范围内（权限继承）。
+
+    原则：「有引用 = 权限继承，无引用 = 不允许存在」——doc_ids 为空则拒绝，
+    杜绝无权限约束的问答对（空集合权限校验恒通过的跨部门泄密旁路）。
+    """
+    if not doc_ids:
+        raise ValueError("doc_ids 不能为空，问答对必须引用可见文档")
     visible = _visible_doc_ids(session, user)
     if not set(doc_ids) <= visible:
         raise PermissionError("引用的文档超出可见范围，无法记录问答对")
@@ -59,6 +65,8 @@ def find_qa(session: Session, user: UserContext, question: str,
             doc_ids = set(json.loads(p.doc_ids))
         except json.JSONDecodeError:
             continue
+        if not doc_ids:
+            continue  # 存量脏数据兜底：无引用问答对不参与命中（防查询绕过）
         if not doc_ids <= visible:
             continue  # 权限继承：问答对引用的文档须全部可见
         score = _overlap(question, p.question)

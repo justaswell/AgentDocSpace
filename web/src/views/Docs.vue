@@ -2,7 +2,7 @@
   <div>
     <el-card>
       <div class="toolbar">
-        <el-select v-model="dept" placeholder="部门空间" style="width: 160px">
+        <el-select v-model="dept" placeholder="部门空间" style="width: 160px" @change="load">
           <el-option label="全部部门" value="" />
           <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
         </el-select>
@@ -181,7 +181,8 @@ function fmtBytes(b) {
 function statusText(s) { return { ready: '就绪', pending: '处理中', failed: '失败' }[s] || s }
 
 async function load() {
-  const params = { keyword: keyword.value || undefined }
+  // dept：部门过滤（不传 = 全部可见部门）；keyword：文件名模糊搜索
+  const params = { keyword: keyword.value || undefined, dept: dept.value || undefined }
   const [{ data: docsData }, { data: deptRows }] = await Promise.all([
     api.get('/docs', { params }),
     api.get('/departments'),

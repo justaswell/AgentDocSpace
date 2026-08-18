@@ -151,6 +151,12 @@ async def test_t4_dept_admin_admin_scope(seeded):
         docs = (await c.get("/api/admin/docs", headers=_h(token2))).json()
         paths = [d["path"] for d in docs]
         assert "技术方案.md" in paths and "合同.md" not in paths
+        # dept 参数过滤：dept_admin 指定自己部门 → 该部门文档；指定不可见部门 → 403
+        r_f = await c.get("/api/admin/docs?dept=技术部", headers=_h(token2))
+        assert r_f.status_code == 200
+        assert "技术方案.md" in [d["path"] for d in r_f.json()]
+        r_403 = await c.get("/api/admin/docs?dept=法务部", headers=_h(token2))
+        assert r_403.status_code == 403
         # 部门列表：仅技术部 + 共享区
         depts = (await c.get("/api/admin/departments", headers=_h(token2))).json()
         assert sorted(d["name"] for d in depts) == ["共享区", "技术部"]
@@ -177,6 +183,12 @@ async def test_t5_admin_full_scope(seeded):
         # 全部门可见（技术方案 + 合同都在）
         docs = (await c.get("/api/admin/docs", headers=_h(token))).json()
         assert {d["path"] for d in docs} >= {"技术方案.md", "合同.md"}
+        # dept 参数过滤（admin）：技术部 → 只见技术方案；部门不存在 → 404
+        r_f = await c.get("/api/admin/docs?dept=技术部", headers=_h(token))
+        assert r_f.status_code == 200
+        assert [d["path"] for d in r_f.json()] == ["技术方案.md"]
+        r_404 = await c.get("/api/admin/docs?dept=不存在的部门", headers=_h(token))
+        assert r_404.status_code == 404
         # 新建 admin：忽略 department_ids，不存 UserDepartment（D8）
         with session_scope() as s:
             tech_id = s.query(Department).filter(Department.name == "技术部").first().id

@@ -149,10 +149,12 @@ def _visible_dept_ids(session, payload: dict) -> set[int] | None:
 
 @router.get("/docs")
 def list_docs_admin(page: int | None = None, page_size: int = 10,
-                    keyword: str | None = None, payload: dict = Depends(_auth_header)):
+                    keyword: str | None = None, dept: str | None = None,
+                    payload: dict = Depends(_auth_header)):
     """文档列表。不传 page 时保持全量平铺返回（兼容旧调用）；
     传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。
-    keyword 对 path/original_name 模糊匹配（LIKE，通配符已转义）。"""
+    keyword 对 path/original_name 模糊匹配（LIKE，通配符已转义）；
+    dept 按部门名过滤（须在当前用户可见部门内，否则 403）。"""
     from sqlalchemy import or_
 
     if page is not None and page < 1:
@@ -165,6 +167,15 @@ def list_docs_admin(page: int | None = None, page_size: int = 10,
         visible = _visible_dept_ids(session, payload)
         if visible is not None:  # dept_admin 收窄（D9）；admin/vendor_admin 全量
             q = q.filter(Document.department_id.in_(visible))
+        if dept:
+            dep = (session.query(Department)
+                   .filter(Department.tenant_id == tenant_id,
+                           Department.name == dept).first())
+            if dep is None:
+                raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
+            if visible is not None and dep.id not in visible:
+                raise HTTPException(status_code=403, detail=f"无权访问该部门: {dept}")
+            q = q.filter(Document.department_id == dep.id)
         if keyword:
             kw = (keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
             kw = f"%{kw}%"

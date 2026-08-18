@@ -318,6 +318,8 @@ def write_doc(session: Session, user: UserContext, department: str,
         raise ValueError("path 不能包含 ..")
     if not path.startswith("_wiki/"):
         raise ValueError("write_doc 仅允许写入 _wiki/ 目录（知识库写回专用通道），部门原始文档不可写")
+    if path.startswith("_wiki/资质库/"):
+        raise ValueError("资质库索引页为系统生成，禁止覆盖（write_doc）")
     if len(path) > 512:
         raise ValueError("path 过长（≤512）")
     fmt = path.rsplit(".", 1)[-1].lower() if "." in path else ""

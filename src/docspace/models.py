@@ -38,6 +38,8 @@ class User(Base):
     # M4 管理后台：密码登录（argon2 哈希）；仅 API key 用户可空
     password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active")  # active | disabled
+    # M9 逻辑删除：与 status（停用）正交；已删账号 = 释放用户名 + 吊销 key + 所有入口不可见
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

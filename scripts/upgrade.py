@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m8"
+CURRENT_VERSION = "m9"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:
@@ -40,6 +40,9 @@ def upgrade_engine(engine: Engine | None = None) -> str:
     if _ensure_column(engine, insp, "documents", "is_exportable",
                       "BOOLEAN NOT NULL DEFAULT 0"):
         added.append("documents.is_exportable")
+    if _ensure_column(engine, insp, "users", "is_deleted",
+                      "BOOLEAN NOT NULL DEFAULT 0"):
+        added.append("users.is_deleted")
     # MySQL：api_key_hash 允许 NULL（吊销密钥用）；SQLite 不支持 MODIFY，跳过
     if engine.dialect.name == "mysql":
         with engine.begin() as conn:

@@ -45,8 +45,10 @@ mcp_app = AuthMiddleware(AuditMiddleware(_raw_mcp_app))
 Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 `current_user` ContextVar，`/api/` 路径直接放行（走独立 JWT）。Audit 在内：审计代码读取 `current_user`——若 Audit 在外层，Auth 处理完已 reset，审计拿不到用户。lifespan 需手动进入 MCP 子应用的 `router.lifespan_context`（session manager 依赖 run() 初始化）；测试用 httpx ASGITransport 不自动跑 lifespan，同样要手动进入。
 
 ### 多租户与权限（models.py / auth.py / services.py）
-- `Tenant → Department(is_shared) → Document`；`User`（role: vendor|admin|user）+ `UserDepartment` 多对多。
-- vendor 的 `tenant_id` 为 NULL = 跨租户全量可见；admin = 本租户全部部门；user = 所属部门 + 共享区（is_shared 部门）。
+- `Tenant → Department(is_shared) → Document`；`User`（role: vendor|admin|dept_admin|user）+ `UserDepartment` 多对多。
+- vendor 的 `tenant_id` 为 NULL = 跨租户全量可见；admin = 本租户全部部门（超管，不依赖 UserDepartment）；dept_admin = UserDepartment 指定部门 + 共享区；user = 所属部门 + 共享区（is_shared 部门）。
+- M9 逻辑删除：`users.is_deleted`（与 status 停用正交）；已删账号 = 释放用户名（`{username}__deleted_{id}`）+ 吊销 key + 登录/`resolve_api_key`/列表全部过滤。**`resolve_api_key` 检查 status==active 且未删除**（停用/删除统一断 MCP）。
+- 管理后台登录仅限 admin / dept_admin / vendor（普通 user 403）；后台可见部门按角色收窄（admin/vendor_admin 全量，dept_admin 指定部门 + 共享区——docs 列表/上传/部门下拉/用户列表全链路）。
 - 所有 MCP 工具经 services 层 `_resolve_doc`/`_visible_departments` 做 路径 → 部门 → 可见性 校验，越权抛 PermissionError。**业务逻辑集中在 services.py**，mcp_server.py 的工具函数只是薄封装 + session_scope。
 
 ### 存储双轨（storage.py / services.py）

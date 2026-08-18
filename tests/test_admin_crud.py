@@ -67,9 +67,12 @@ async def test_upload_doc(seeded):
 async def test_user_key_generate_and_revoke(seeded):
     async with _client() as c:
         t = await _login(c)
-        # 新建用户（立即生成 key）
+        # 新建用户（立即生成 key；D6：普通用户须恰好 1 个部门）
+        with session_scope() as s:
+            tech = s.query(Department).filter(Department.name == "技术部").first()
+            tech_id = tech.id
         r = await c.post("/api/admin/users", json={"username": "temp1", "role": "user",
-                                                   "department_ids": [], "generate_key": True},
+                                                   "department_ids": [tech_id], "generate_key": True},
                          headers=_h(t))
         assert r.status_code == 200
         data = r.json()

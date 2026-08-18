@@ -58,12 +58,25 @@ agent 侧 MCP 配置：
 | M6 管理后台补全 | 部门管理（列表/新建/删除）+ 下载源文件（不门控，留审计） | ✅ |
 | M7 llmwiki 知识库集成 | write_doc 写回工具 + 适配版 skill 包 + WIKI 弹窗 + 文档树形/搜索 | ✅ |
 | M8 图片提取与资质归集 | 原图提取（PDF/OOXML/老格式）+ document_assets + 资质清单 | ✅ |
+| M9 用户管理改造 | 角色细分（dept_admin）+ 后台权限收窄 + 用户逻辑删除 | ✅ |
 
 **MCP 工具（8）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc`
 
 ## 待优化项
 
 - 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（图片提取已就绪，`extract_images` 返回 `url` 占位字段，资源访问地址 + 鉴权方案待阶段 B 设计）
+
+## M9 用户管理改造冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **环境**：本机 WSL2（sqlite 内存测试 + 前端构建）
+- **角色细分**：新增 `dept_admin`（部门管理员，UserDepartment 指定部门 + 共享区）；`admin` = 超管（租户全部部门，不依赖 UserDepartment，新建时不存部门关联）；`user` = 唯一部门 + 共享区（新建时单选必选，后端校验恰 1 个）
+- **后台登录收窄（D5）**：仅 admin / dept_admin / vendor 可登录；普通 user 登录 → 403（提示走 MCP）
+- **逻辑删除（D2/D3）**：`DELETE /users/{uid}` = 置 `is_deleted` + 吊销 key + 释放用户名（`{username}__deleted_{id}`，可重建同名）；登录 / `resolve_api_key` / 用户列表 / key 管理端点全部过滤已删账号
+- **停用漏洞修复（D7）**：`resolve_api_key` 检查 `status == active` 且未删除——停用/删除统一断 MCP 通道（存量停用账号立即断 key）
+- **后台全链路收窄（D9）**：dept_admin 的文档列表 / 上传 / 部门下拉 / 用户列表按可见部门过滤（admin、vendor_admin 全量）；前端部门下拉复用后端过滤结果（Docs.vue 零改动）
+- **前端**：Users.vue 角色三态（超管/部门管理员/普通用户）+ 部门控件三态（超管只读全选 / 部门管理员多选必选 / 普通用户单选必选）+ 删除按钮 + 角色/部门名列
+- **测试**：`tests/test_user_management.py`（T1–T9，9 用例）+ 存量用例适配（user 创建须带 1 个部门）；`python -m pytest` 全量 141 passed 无回归
 
 ## M8 图片提取与资质归集冒烟验证记录
 

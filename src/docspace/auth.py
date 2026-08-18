@@ -11,8 +11,9 @@ class UserContext:
     user_id: int
     tenant_id: int | None
     username: str
-    role: str  # vendor | admin | user
-    # None 表示不限部门（vendor）；admin 为租户全部部门；user 为所属部门 + 共享区
+    role: str  # vendor | admin | dept_admin | user
+    # None 表示不限部门（vendor）；admin 为租户全部部门；
+    # dept_admin/user 为所属部门 + 共享区
     allowed_department_ids: list[int] | None
 
 
@@ -25,11 +26,14 @@ def resolve_api_key(api_key: str) -> UserContext | None:
         user = session.query(User).filter(User.api_key_hash == key_hash).first()
         if user is None:
             return None
+        # D7（M9）：停用或逻辑删除统一断 MCP 通道（修复停用不断 key 漏洞）
+        if user.status != "active" or user.is_deleted:
+            return None
         if user.role == "vendor":
             dept_ids: list[int] | None = None
         elif user.role == "admin":
             dept_ids = [d.id for d in session.query(Department).filter(Department.tenant_id == user.tenant_id)]
-        else:
+        else:  # dept_admin / user：UserDepartment 指定部门 + 共享区（D4 同规则）
             dept_ids = [ud.department_id for ud in
                         session.query(UserDepartment).filter(UserDepartment.user_id == user.id)]
             shared = [d.id for d in session.query(Department).filter(

@@ -33,11 +33,17 @@
       </div>
       <el-table :data="users" stripe empty-text="暂无用户">
         <el-table-column prop="username" label="姓名" min-width="140" />
-        <el-table-column label="角色" width="100">
+        <el-table-column label="角色" width="130">
           <template #default="{ row }">
-            <el-tag :type="row.role === 'admin' ? 'warning' : 'info'">
-              {{ { admin: '管理员', user: '普通用户' }[row.role] || row.role }}
+            <el-tag :type="{ admin: 'warning', dept_admin: 'success', user: 'info' }[row.role] || 'info'">
+              {{ { admin: '超管', dept_admin: '部门管理员', user: '普通用户' }[row.role] || row.role }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="部门" min-width="180">
+          <template #default="{ row }">
+            <span v-if="row.role === 'admin'">全部部门</span>
+            <span v-else>{{ deptNames(row.department_ids) || '—' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="密钥" width="110">
@@ -54,7 +60,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="220">
+        <el-table-column label="操作" min-width="280">
           <template #default="{ row }">
             <el-button link type="primary" @click="genKey(row)">生成密钥</el-button>
             <el-popconfirm title="吊销后该用户的所有 agent 连接将立即失效" @confirm="revoke(row)">
@@ -64,19 +70,40 @@
                        @click="toggleStatus(row)">
               {{ row.status === 'active' ? '停用' : '启用' }}
             </el-button>
+            <el-popconfirm title="删除后该账号与 agent 连接立即失效且不可恢复，确认删除？"
+                           @confirm="removeUser(row)">
+              <template #reference><el-button link type="danger">删除</el-button></template>
+            </el-popconfirm>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <!-- 新建用户弹窗 -->
-    <el-dialog v-model="dialogOpen" title="新建用户" width="420px">
+    <!-- 新建用户弹窗（M9：角色三态 + 部门控件三态） -->
+    <el-dialog v-model="dialogOpen" title="新建用户" width="480px">
       <el-form label-width="90px">
         <el-form-item label="姓名"><el-input v-model="form.username" /></el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="form.role">
-            <el-option label="普通用户" value="user" />
-            <el-option label="管理员" value="admin" />
+          <el-select v-model="form.role" style="width: 100%" @change="onRoleChange">
+            <el-option label="超管（全部部门）" value="admin" />
+            <el-option label="部门管理员（可多选部门）" value="dept_admin" />
+            <el-option label="普通用户（唯一部门）" value="user" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="部门" required>
+          <!-- 超管：默认勾选全部且只读（D8，后端不存 UserDepartment） -->
+          <el-select v-if="form.role === 'admin'" v-model="form.department_ids"
+                     multiple disabled style="width: 100%">
+            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
+          </el-select>
+          <el-select v-else-if="form.role === 'dept_admin'" v-model="form.department_ids"
+                     multiple placeholder="选择一个或多个部门（必选）" style="width: 100%">
+            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
+          </el-select>
+          <!-- 普通用户：单选必选 -->
+          <el-select v-else v-model="form.department_ids"
+                     placeholder="选择一个部门（必选）" style="width: 100%">
+            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="立即生成密钥">
@@ -130,17 +157,45 @@ const depts = ref([])
 const deptDialog = ref(false)
 const deptForm = reactive({ name: '', is_shared: false })
 const dialogOpen = ref(false)
-const form = reactive({ username: '', role: 'user', generate_key: false })
+const form = reactive({ username: '', role: 'user', department_ids: [], generate_key: false })
 const keyDialog = ref(false)
 const plainKey = ref('')
+
+const deptNameMap = ref({})
+
+function deptNames(ids) {
+  return (ids || []).map((id) => deptNameMap.value[id] || `#${id}`).join('、')
+}
 
 async function load() {
   const { data } = await api.get('/users')
   users.value = data
 }
 
+function onRoleChange() {
+  // 超管：默认勾选全部（只读展示，后端不存 UserDepartment）
+  form.department_ids = form.role === 'admin' ? depts.value.map((d) => d.id) : []
+}
+
+function validateDepartments() {
+  if (form.role === 'dept_admin' && !form.department_ids.length) {
+    ElMessage.warning('部门管理员须至少选择一个部门')
+    return false
+  }
+  if (form.role === 'user' && form.department_ids.length !== 1) {
+    ElMessage.warning('普通用户须且只能选择一个部门')
+    return false
+  }
+  return true
+}
+
 async function createUser() {
-  const { data } = await api.post('/users', form)
+  if (!form.username.trim()) {
+    ElMessage.warning('请输入姓名')
+    return
+  }
+  if (!validateDepartments()) return
+  const { data } = await api.post('/users', { ...form, username: form.username.trim() })
   dialogOpen.value = false
   if (data.key) showKey(data.key)
   ElMessage.success('用户已创建')
@@ -169,6 +224,12 @@ async function toggleStatus(row) {
   load()
 }
 
+async function removeUser(row) {
+  await api.delete(`/users/${row.id}`)
+  ElMessage.success('已删除')
+  load()
+}
+
 async function copyKey() {
   await navigator.clipboard.writeText(plainKey.value)
   ElMessage.success('已复制')
@@ -177,6 +238,7 @@ async function copyKey() {
 async function loadDepts() {
   const { data } = await api.get('/departments')
   depts.value = data
+  deptNameMap.value = Object.fromEntries(data.map((d) => [d.id, d.name]))
 }
 
 async function createDept() {

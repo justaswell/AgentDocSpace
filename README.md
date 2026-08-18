@@ -93,7 +93,7 @@ agent 侧 MCP 配置：
 - **环境**：本机 WSL2（sqlite 内存测试 + 前端构建）
 - **write_doc 工具（第 8 个）**：新建 `_wiki/` 下 md → list/stat/read/search 全链路可见（source_type=native_text，confidence=1.0）；覆盖同 path → doc_id 不变、视图重建、updated_at 刷新；权限：不可见部门 denied；校验：非 md/txt 后缀 / `..` / 空 content / 非 `_wiki/` 前缀（原始文档不可触碰）全部拒绝；审计 action=write_doc 留痕（ok/denied）
 - **适配版 skill 包**：`web/public/docspace-llmwiki-skill.zip`（SKILL.md + AGENTS-template.md + README + references 官方 5 模板原样），构建进 dist 由 nginx 托管，WIKI 弹窗内可直接下载
-- **WIKI 弹窗**：部门/主题/分类框架/提炼要求 + 恢复默认 + 生成提示词（槽位替换 10 项断言全过）+ 复制 + 下载
+- **WIKI 弹窗**：部门/主题/分类框架/提炼要求 + 恢复默认 + 生成提示词（槽位替换 10 项断言全过）+ 复制 + 下载；提示词第二步为**配置检查-征询**（D11 多管理防乱：配置不一致停下征询——沿用现有 / 采用本次并登记变更，AGENTS.md 带元信息头：主题/最后配置更新时间/维护人/配置变更记录，重归类走「移动」约定：新路径写完整内容 + 旧路径改跳转说明）
 - **文档页改造**：el-tree 树形（部门 → 目录 → _wiki 嵌套 → 叶子文档）+ 文件名模糊搜索（全量加载，不分页——2026-08-18 用户实测后取消分页，树形一次渲染完整目录）；`/api/admin/docs` 保留 page/page_size/keyword 可选参数（不传 page 返回全量，兼容旧调用）
 
 测试：`python -m pytest`（110 passed）；前端 `cd web && npm run build`（zip 进 dist）

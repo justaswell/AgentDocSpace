@@ -223,7 +223,7 @@ async def test_t6_create_validation(seeded):
         r2 = await _create_user(c, token, "u1", "user", [])
         assert r2.status_code == 400
         r3 = await _create_user(c, token, "u2", "user", [tech_id, legal_id])
-        assert r3.status_code == 400
+        assert r3.status_code == 200  # R4：普通用户放开为多部门（≥1）
         r4 = await _create_user(c, token, "d2", "dept_admin", [tech_id])
         assert r4.status_code == 200
         r5 = await _create_user(c, token, "x1", "super", [tech_id])

@@ -77,6 +77,9 @@ def ingest_document(session: Session, tenant_id: int, department_id: int,
         # 解析/写入异常 → failed，原文件保留
         doc.status = "failed"
     session.commit()
+    from docspace.qualifications import enqueue_qualification_collect
+
+    enqueue_qualification_collect(doc.id)  # 后台线程异步归集（不阻塞上传）
     return doc
 
 

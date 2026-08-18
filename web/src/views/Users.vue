@@ -98,7 +98,7 @@
             <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
           <!-- 普通用户：单选必选（共享区自动可见，不列入选择） -->
-          <el-select v-else v-model="form.department_ids"
+          <el-select v-else v-model="form.department_id"
                      placeholder="选择所属部门（必选）" style="width: 100%">
             <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
@@ -154,7 +154,7 @@ const depts = ref([])
 const deptDialog = ref(false)
 const deptForm = reactive({ name: '', is_shared: false })
 const dialogOpen = ref(false)
-const form = reactive({ username: '', role: 'user', department_ids: [], generate_key: false })
+const form = reactive({ username: '', role: 'user', department_ids: [], department_id: null, generate_key: false })
 const keyDialog = ref(false)
 const plainKey = ref('')
 
@@ -173,6 +173,7 @@ async function load() {
 
 function onRoleChange() {
   form.department_ids = []
+  form.department_id = null
 }
 
 function validateDepartments() {
@@ -185,7 +186,7 @@ function validateDepartments() {
     ElMessage.warning('部门管理员须至少选择一个部门')
     return false
   }
-  if (form.role === 'user' && form.department_ids.length !== 1) {
+  if (form.role === 'user' && !form.department_id) {
     ElMessage.warning('请选择所属部门（共享区自动可见，无需选择）')
     return false
   }
@@ -198,7 +199,11 @@ async function createUser() {
     return
   }
   if (!validateDepartments()) return
-  const { data } = await api.post('/users', { ...form, username: form.username.trim() })
+  // 普通用户单选 → 后端期望 department_ids 数组（恰 1 个）
+  const department_ids = form.role === 'user'
+    ? (form.department_id ? [form.department_id] : [])
+    : form.department_ids
+  const { data } = await api.post('/users', { ...form, username: form.username.trim(), department_ids })
   dialogOpen.value = false
   if (data.key) showKey(data.key)
   ElMessage.success('用户已创建')

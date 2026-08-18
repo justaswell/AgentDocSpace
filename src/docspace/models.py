@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text,
+    BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text,
     UniqueConstraint, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -25,6 +25,8 @@ class Department(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
     name: Mapped[str] = mapped_column(String(128))
     is_shared: Mapped[bool] = mapped_column(Boolean, default=False)
+    # R4 资质库：标记部门为独立资质知识库（权限仍走 UserDepartment，零特例）
+    is_qualification: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class User(Base):
@@ -149,3 +151,28 @@ class UsageSample(Base):
     bytes_in: Mapped[int] = mapped_column(BigInteger, default=0)
     bytes_out: Mapped[int] = mapped_column(BigInteger, default=0)
     mcp_calls: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Qualification(Base):
+    """资质库记录：机器归集（source_type=collect）与手动上传（manual）统一挂资质库部门。
+    (document_id, page, seq) 唯一：collect 记录 page=源文档页、seq=该页输出下标；
+    manual 记录 document_id=资质库下图片文档、page=1、seq=1。
+    status: active | deleted（软删，重跑时 deleted 不复活）。"""
+    __tablename__ = "qualifications"
+    __table_args__ = (UniqueConstraint("document_id", "page", "seq"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"))
+    source_type: Mapped[str] = mapped_column(String(10), default="collect")
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"))
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    asset_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    name: Mapped[str] = mapped_column(String(256))
+    category: Mapped[str] = mapped_column(String(32))  # 营业执照 | 许可证 | 认证证书 | 其他
+    domain: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    org: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="active")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

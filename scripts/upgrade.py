@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m9"
+CURRENT_VERSION = "m10"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:
@@ -43,6 +43,19 @@ def upgrade_engine(engine: Engine | None = None) -> str:
     if _ensure_column(engine, insp, "users", "is_deleted",
                       "BOOLEAN NOT NULL DEFAULT 0"):
         added.append("users.is_deleted")
+    if _ensure_column(engine, insp, "departments", "is_qualification",
+                      "BOOLEAN NOT NULL DEFAULT 0"):
+        added.append("departments.is_qualification")
+    # 每租户幂等创建资质库部门（存量租户；新租户由 ensure_qualification_department 懒创建）
+    with engine.begin() as conn:
+        for (tid,) in conn.execute(text("SELECT id FROM tenants")).fetchall():
+            exists = conn.execute(text(
+                "SELECT COUNT(*) FROM departments WHERE tenant_id=:t AND is_qualification=1"),
+                {"t": tid}).scalar()
+            if not exists:
+                conn.execute(text(
+                    "INSERT INTO departments (tenant_id, name, is_shared, is_qualification) "
+                    "VALUES (:t, '资质库', 0, 1)"), {"t": tid})
     # MySQL：api_key_hash 允许 NULL（吊销密钥用）；SQLite 不支持 MODIFY，跳过
     if engine.dialect.name == "mysql":
         with engine.begin() as conn:

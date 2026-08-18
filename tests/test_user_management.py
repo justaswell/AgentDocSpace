@@ -213,6 +213,15 @@ async def test_t6_create_validation(seeded):
         assert r4.status_code == 200
         r5 = await _create_user(c, token, "x1", "super", [tech_id])
         assert r5.status_code == 400
+        # 共享区自动对所有用户可见，不可作为「所属部门」显式指定（前后端双保险）
+        with session_scope() as s:
+            shared_id = s.query(Department).filter(Department.name == "共享区").first().id
+        r6 = await _create_user(c, token, "u3", "user", [shared_id])
+        assert r6.status_code == 400
+        r7 = await _create_user(c, token, "d3", "dept_admin", [shared_id])
+        assert r7.status_code == 400
+        r8 = await _create_user(c, token, "d4", "dept_admin", [tech_id, shared_id])
+        assert r8.status_code == 400
 
 
 # ---- T7 普通用户登录后台 → 403 ----

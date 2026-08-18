@@ -91,19 +91,16 @@
           </el-select>
         </el-form-item>
         <el-form-item label="部门" required>
-          <!-- 超管：默认勾选全部且只读（D8，后端不存 UserDepartment） -->
-          <el-select v-if="form.role === 'admin'" v-model="form.department_ids"
-                     multiple disabled style="width: 100%">
-            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
-          </el-select>
+          <!-- 超管：全部部门只读展示（D8，后端不存 UserDepartment；共享区自动可见） -->
+          <el-input v-if="form.role === 'admin'" value="全部部门" disabled style="width: 100%" />
           <el-select v-else-if="form.role === 'dept_admin'" v-model="form.department_ids"
                      multiple placeholder="选择一个或多个部门（必选）" style="width: 100%">
-            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
+            <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
-          <!-- 普通用户：单选必选 -->
+          <!-- 普通用户：单选必选（共享区自动可见，不列入选择） -->
           <el-select v-else v-model="form.department_ids"
-                     placeholder="选择一个部门（必选）" style="width: 100%">
-            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.id" />
+                     placeholder="选择所属部门（必选）" style="width: 100%">
+            <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="立即生成密钥">
@@ -148,7 +145,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -162,6 +159,8 @@ const keyDialog = ref(false)
 const plainKey = ref('')
 
 const deptNameMap = ref({})
+// 共享区自动对所有用户可见（D4/D6），不作为「所属部门」供选择
+const selectableDepts = computed(() => depts.value.filter((d) => !d.is_shared))
 
 function deptNames(ids) {
   return (ids || []).map((id) => deptNameMap.value[id] || `#${id}`).join('、')
@@ -173,17 +172,21 @@ async function load() {
 }
 
 function onRoleChange() {
-  // 超管：默认勾选全部（只读展示，后端不存 UserDepartment）
-  form.department_ids = form.role === 'admin' ? depts.value.map((d) => d.id) : []
+  form.department_ids = []
 }
 
 function validateDepartments() {
+  if (form.role === 'admin') return true
+  if (!selectableDepts.value.length) {
+    ElMessage.warning('暂无可选部门，请先创建部门空间')
+    return false
+  }
   if (form.role === 'dept_admin' && !form.department_ids.length) {
     ElMessage.warning('部门管理员须至少选择一个部门')
     return false
   }
   if (form.role === 'user' && form.department_ids.length !== 1) {
-    ElMessage.warning('普通用户须且只能选择一个部门')
+    ElMessage.warning('请选择所属部门（共享区自动可见，无需选择）')
     return false
   }
   return true

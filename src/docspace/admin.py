@@ -414,6 +414,12 @@ def create_user(body: dict, payload: dict = Depends(_auth_header)):
                     .filter(Department.tenant_id == tenant_id).all()}
         if not set(dept_ids) <= existing:
             raise HTTPException(status_code=400, detail="部门不存在")
+        # 共享区自动对所有用户可见（D4/D6），不作为「所属部门」显式指定
+        shared_ids = {d.id for d in session.query(Department)
+                      .filter(Department.tenant_id == tenant_id,
+                              Department.is_shared.is_(True)).all()}
+        if set(dept_ids) & shared_ids:
+            raise HTTPException(status_code=400, detail="共享区自动对所有用户可见，无需选择")
         if session.query(User).filter(User.username == username).first():
             raise HTTPException(status_code=409, detail="用户名已存在")
         key = generate_api_key() if body.get("generate_key") else None

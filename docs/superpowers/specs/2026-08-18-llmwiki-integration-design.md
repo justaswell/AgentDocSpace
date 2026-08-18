@@ -25,6 +25,7 @@
 | D7 | 读原文策略：信息足够不读；**关键信息（金额/日期/条款/编号）或不确定时回读原文核实**（并入现有 P5 来源谨慎规则） | 保留核实能力，防止提炼错误扩散 |
 | D8 | 双轨交付：管理后台提供「下载适配版 skill」链接 + 未来客户端内置 | 防止客户不用官方客户端 |
 | D9 | 管理后台文档页改造：树形目录 + 分页（10/页）+ 文件名模糊搜索 | 文档数增长后平铺不可用，与 llmwiki 正交，独立排期 |
+| D10 | `write_doc` **仅允许写 `_wiki/` 前缀路径**（知识库写回专用通道） | 原始 md/txt 文档物理上不可被覆盖/注入；知识库全部文件（AGENTS.md/页面/索引/日志）本就在 `_wiki/` 下，零影响 |
 
 ## 3. 总体架构与用户旅程
 
@@ -76,6 +77,7 @@ def write_doc(department: str, path: str, content: str) -> dict
 ### 4.2 校验规则
 
 - `path` 非空；不含 `..`；后缀（小写）∈ `{md, txt}`，否则 `ValueError`
+- **`path` 必须以 `_wiki/` 前缀开头**（知识库写回专用通道，原始 md/txt 文档物理上不可触碰），否则 `ValueError`；知识库全部文件（AGENTS.md、知识点页、索引、更新日志）均位于 `_wiki/` 下，不受影响
 - `path` 长度 ≤ 512（与 `Document.path` 列一致）
 - `content` 非空字符串
 - 部门不可见 → `PermissionError`（与 `_resolve_doc` 同款口径）
@@ -88,14 +90,14 @@ def write_doc(department: str, path: str, content: str) -> dict
 
 ### 4.4 权限与审计
 
-- 权限模型：**可见即可写**（与读可见性一致；vendor 全量、admin 本租户全部部门、user 所属部门 + 共享区）
+- 权限模型：**可见即可写**（与读可见性一致；vendor 全量、admin 本租户全部部门、user 所属部门 + 共享区）；配合 4.2 的 `_wiki/` 前缀限制，写权限仅作用于知识库目录，原始文档不可写
 - 审计：`AuditLog(action="write_doc", object_type="document", object_id=doc.id, detail=path, result="ok"|"denied"|"failed")`（与 `upload` 同款）
 - 写回的文档与普通文档**完全同构**：可被 `list`/`read`/`search`/`stat` 检索，管理后台可见可删可下载；`is_exportable` 默认 False 不变
 
 ### 4.5 注册与文档同步
 
 - `mcp_server.py` 注册第 8 个工具（同步函数，`json_response=True`）
-- `deploy/agent/AGENT_USAGE.md` 工具表追加 `write_doc` 行；README 的 MCP 工具数 7 → 8
+- `deploy/agent/AGENT_USAGE.md` 工具表追加 `write_doc` 行（注明：**知识库写回专用，仅限 `_wiki/` 目录**）；README 的 MCP 工具数 7 → 8
 
 ## 5. 交付物 2：适配版 llmwiki skill 包
 
@@ -171,6 +173,8 @@ docspace-llmwiki-skill/
 - 30-维护记录/  ← 知识库更新日志.md
 - AGENTS.md     ← 维护规则（本知识库的宪法）
 - 原始资料不复制：部门现有文档就是水源，通过 MCP 直接访问
+- 写回通道：write_doc 仅允许写入 _wiki/ 目录（知识库专用），
+  部门原始文档不可写
 
 【第一步：检查现状，判断初始化还是更新】
 1. list("${department}") 获取部门文档清单（path）
@@ -194,7 +198,8 @@ docspace-llmwiki-skill/
 3. 每个知识点页必须：标注出处 [[${department}/文档路径]]、不少于 3 个相关
    知识点内部链接、有更新日志
 4. 同步更新 20-知识索引/（总索引、关键词索引）
-5. 全部页面经 write_doc 写回云端
+5. 全部页面经 write_doc 写回云端（write_doc 仅限 _wiki/ 目录，即
+   本知识库所在处，不会触碰部门原始文档）
 
 【质量规则（必须遵守）】
 - 知识点页属于模型提炼（等同 vision 来源），非原文：
@@ -239,10 +244,10 @@ docspace-llmwiki-skill/
 
 ### 8.1 write_doc 单测（tests/test_mcp_tools.py 风格，sqlite 内存库）
 
-1. 新建 md → `list`/`stat` 可见、`read` 返回原文、`search` 命中、`ReadableView` 行范围正确（source_type=native_text）
-2. 覆盖 → `doc_id` 不变、内容替换、`search` 命中新内容、`updated_at` 刷新
+1. 新建 `_wiki/` 下 md → `list`/`stat` 可见、`read` 返回原文、`search` 命中、`ReadableView` 行范围正确（source_type=native_text）
+2. 覆盖（`_wiki/` 内同 path）→ `doc_id` 不变、内容替换、`search` 命中新内容、`updated_at` 刷新
 3. 权限：不可见部门 → `PermissionError`；user 写本部门成功、写他部门拒绝
-4. 校验：非 md/txt 后缀拒绝；`path` 含 `..` 拒绝；空 content 拒绝
+4. 校验：非 md/txt 后缀拒绝；`path` 含 `..` 拒绝；空 content 拒绝；**非 `_wiki/` 前缀（如直接写部门根下文件）→ `ValueError`，部门原始文档不可被 write_doc 覆盖/新建**
 5. 审计：`audit?action=write_doc` 留痕（ok/denied）
 6. 回归：全量 `python -m pytest`
 

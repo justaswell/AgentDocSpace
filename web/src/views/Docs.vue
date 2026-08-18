@@ -42,10 +42,7 @@
           <span v-else class="dir-node">📁 {{ data.label }}</span>
         </template>
       </el-tree>
-      <el-pagination v-if="total > pageSize" style="margin-top: 12px" layout="prev, pager, next, total"
-                     :total="total" :page-size="pageSize" v-model:current-page="currentPage"
-                     @current-change="load" />
-      <el-card v-if="pendingFiles.length || results.length" style="margin-top: 16px">
+      <el-card v-if="pendingFiles.length || results.length" style="margin-top: 16px">>
         <template #header>
           本次上传
           <el-progress v-if="uploading" :percentage="progress" style="margin-top: 6px" />
@@ -111,9 +108,6 @@ const depts = ref([])
 const dept = ref('')
 const docs = ref([])
 const keyword = ref('')
-const currentPage = ref(1)
-const pageSize = 10
-const total = ref(0)
 
 // ---- llmwiki《WIKI》弹窗 ----
 const wikiVisible = ref(false)
@@ -187,18 +181,17 @@ function fmtBytes(b) {
 function statusText(s) { return { ready: '就绪', pending: '处理中', failed: '失败' }[s] || s }
 
 async function load() {
-  const params = { page: currentPage.value, page_size: pageSize, keyword: keyword.value || undefined }
+  const params = { keyword: keyword.value || undefined }
   const [{ data: docsData }, { data: deptRows }] = await Promise.all([
     api.get('/docs', { params }),
     api.get('/departments'),
   ])
-  docs.value = docsData.items || []
-  total.value = docsData.total ?? docs.value.length
+  // 不分页：/api/admin/docs 不传 page 时返回全量平铺数组（树形一次渲染完整目录）
+  docs.value = Array.isArray(docsData) ? docsData : (docsData.items || [])
   depts.value = deptRows
 }
 
 function search() {
-  currentPage.value = 1
   load()
 }
 
@@ -266,7 +259,6 @@ async function uploadBatch() {
     })
     results.value = data
     ElMessage.success(`已提交 ${data.length} 个文件`)
-    currentPage.value = 1
     load()
   } finally {
     uploading.value = false

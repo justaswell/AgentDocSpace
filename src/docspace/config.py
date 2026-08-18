@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     vision_base_url: str = ""
     vision_api_key: str = ""
     vision_model: str = "qwen-vl-max"
+    # 资质判断文本模型：复用视觉端点（base_url/api_key），模型名可换纯文本模型（如 qwen-turbo）
+    text_model: str = "qwen-vl-max"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
     # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖

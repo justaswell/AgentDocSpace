@@ -28,10 +28,25 @@ def _prompt_hash(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
+QUALIFICATION_TEXT_PROMPT = (
+    "以下是一份文档某一页的全文（可能含 OCR 提取文字，非原文）。"
+    "判断这一页是否包含资质证明文件（营业执照、许可证、认证证书、其他资质证书等）"
+    "本身的表格/印章/编号内容——单纯文字提及证照不算。\n"
+    "输出 JSON 数组（该页可能多张，0..N 条），每条："
+    '{{"is_qualification": bool, "category": "营业执照|许可证|认证证书|其他", '
+    '"domain": "领域（如 安全生产/食品/建筑，不确定留空字符串）", '
+    '"name": "资质名称（简短）", "org": "颁发机构（没有留空字符串）", '
+    '"valid_until": "有效期 YYYY-MM-DD（没有留空字符串）", "confidence": "high|low"}}。\n'
+    "若都不是，输出空数组 []。\n"
+    "以下是页面文字：\n{text}"
+)
+
 QUALIFICATION_PROMPT = (
     "判断这张图片是否属于资质证明文件（资质证书、营业执照、许可证、认证证书等）。"
-    '若是，仅输出 JSON：{"is_qualification": true, "name": "资质名称（简短）", '
-    '"org": "颁发机构", "valid_until": "有效期（没有则留空字符串）"}。'
+    '若是，仅输出 JSON 数组（一张图通常 1 条）：[{"is_qualification": true, '
+    '"category": "营业执照|许可证|认证证书|其他", "domain": "领域（不确定留空）", '
+    '"name": "资质名称（简短）", "org": "颁发机构（没有留空）", '
+    '"valid_until": "有效期 YYYY-MM-DD（没有留空）", "confidence": "high|low"}]。'
     '若不是，仅输出 JSON：{"is_qualification": false}'
 )
 
@@ -48,6 +63,23 @@ def _parse_json_answer(answer: str) -> dict | None:
         return json.loads(m.group(0))
     except Exception:
         return None
+
+
+def _parse_json_array(answer: str) -> list[dict]:
+    """从模型回答提取 JSON 数组（容错：裸对象包一层）。"""
+    import json
+    import re
+
+    m = re.search(r"\[.*\]", answer, re.S)
+    if m:
+        try:
+            v = json.loads(m.group(0))
+            if isinstance(v, list):
+                return [x for x in v if isinstance(x, dict)]
+        except Exception:
+            pass
+    d = _parse_json_answer(answer)  # 裸对象兼容
+    return [d] if d else []
 
 
 def _page_image_bytes(doc, page: int) -> tuple[bytes, str]:
@@ -121,26 +153,43 @@ def describe_page(session, user: UserContext, path: str, page: int, prompt: str)
             "cached": False, "note": VISION_NOTE}
 
 
-def judge_qualification(session, tenant_id: int, document_id: int, page: int,
-                        image_bytes: bytes, mime: str) -> dict | None:
-    """图片级资质判断（M8 资质归集）：判断单张图片是否为资质证书/执照。
-
-    固定 prompt（QUALIFICATION_PROMPT）走视觉 API，结果按
-    (tenant, doc, page=图片序号, prompt_hash) 复用 VisionCache 缓存。
-    返回 {"is_qualification": bool, "name", "org", "valid_until"}；
-    视觉 API 未配置或回答无法解析时返回 None（归集层跳过该图，不阻断）。
-    """
+def judge_qualification_text(session, tenant_id: int, document_id: int, page: int,
+                             text: str) -> list[dict]:
+    """OCR 文字 → 文本 LLM 资质判断（主链路，便宜快，无缓存）。
+    返回条目数组（is_qualification 均为 True 的已过滤条目）；API 异常向上抛
+    （调用方降级走 VLM 兜底）。"""
     if not settings.vision_api_key or not settings.vision_base_url:
-        return None
+        return []
+    payload = {
+        "model": settings.text_model,
+        "messages": [{"role": "user",
+                      "content": QUALIFICATION_TEXT_PROMPT.format(text=text[:4000])}],
+    }
+    resp = httpx.post(f"{settings.vision_base_url.rstrip('/')}/chat/completions",
+                      headers={"Authorization": f"Bearer {settings.vision_api_key}"},
+                      json=payload, timeout=120)
+    resp.raise_for_status()
+    answer = resp.json()["choices"][0]["message"]["content"]
+    return [e for e in _parse_json_array(answer) if e.get("is_qualification")]
+
+
+def judge_qualification(session, tenant_id: int, document_id: int, page: int,
+                        image_bytes: bytes, mime: str) -> list[dict]:
+    """图片级资质判断（VLM 兜底链路）：判断单张图是否为资质并输出分类。
+    固定 prompt 按 (tenant, doc, page, prompt_hash) 复用 VisionCache。
+    返回条目数组（is_qualification True 已过滤）；视觉未配置返回 []；
+    API 异常向上抛（调用方整页跳过）。"""
+    if not settings.vision_api_key or not settings.vision_base_url:
+        return []
     prompt_hash = _prompt_hash(QUALIFICATION_PROMPT)
-    cached = (session.query(VisionCache)
-              .filter(VisionCache.tenant_id == tenant_id,
-                      VisionCache.document_id == document_id,
-                      VisionCache.page == page,
-                      VisionCache.prompt_hash == prompt_hash).first())
-    if cached:
-        parsed = _parse_json_answer(cached.answer)
-        return parsed if parsed is not None else None  # 命中缓存但解析失败 → 不再重复调 API
+    if session is not None:
+        cached = (session.query(VisionCache)
+                  .filter(VisionCache.tenant_id == tenant_id,
+                          VisionCache.document_id == document_id,
+                          VisionCache.page == page,
+                          VisionCache.prompt_hash == prompt_hash).first())
+        if cached:
+            return [e for e in _parse_json_array(cached.answer) if e.get("is_qualification")]
     b64 = base64.b64encode(image_bytes).decode()
     payload = {
         "model": settings.vision_model,
@@ -157,10 +206,11 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
                       json=payload, timeout=120)
     resp.raise_for_status()
     answer = resp.json()["choices"][0]["message"]["content"]
-    session.add(VisionCache(tenant_id=tenant_id, document_id=document_id,
-                            page=page, prompt_hash=prompt_hash, answer=answer))
-    session.commit()
-    return _parse_json_answer(answer)
+    if session is not None:
+        session.add(VisionCache(tenant_id=tenant_id, document_id=document_id,
+                                page=page, prompt_hash=prompt_hash, answer=answer))
+        session.commit()
+    return [e for e in _parse_json_array(answer) if e.get("is_qualification")]
 
 
 def transcribe_image(session, doc, image_bytes: bytes, mime: str,

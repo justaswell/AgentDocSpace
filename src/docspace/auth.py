@@ -71,6 +71,12 @@ class AuthMiddleware:
         if scope.get("path", "").startswith("/api/"):
             await self.app(scope, receive, send)
             return
+        # 资源访问通道（M10 D1）：/assets/ 前缀显式放行——token 自带鉴权
+        # （HMAC 时效 + 路径绑定，见 services.verify_asset_token），不走 Bearer/JWT。
+        # 放行面只限 /assets/ 前缀，防止中间件绕过面扩大。
+        if scope.get("path", "").startswith("/assets/"):
+            await self.app(scope, receive, send)
+            return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         auth = headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else None

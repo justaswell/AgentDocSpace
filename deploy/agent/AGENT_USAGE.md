@@ -48,5 +48,8 @@
 | `describe(page, prompt)` | 云端视觉理解（prompt 自拟），返回标注"视觉解读" |
 | `find_qa(question)` | 问答对缓存命中（零 LLM 成本） |
 | `record_qa(question, doc_ids, ...)` | 沉淀问答对 |
+| `get_images(path, refresh?)` | 文档原始图片清单（图片文档直取 / PDF·OOXML 内嵌图提取），每张图附带**短时效访问 URL**（10 分钟，过期重新调用获取） |
+| `collect_qualifications(refresh?)` | 资质归集：结构化清单，每条资质附来源文档路径 + 图片 URL（关键信息请回读原图核对） |
+| `find_qa(question)`（命中结果附带 `images`） | 问答对缓存命中（零 LLM 成本）；命中问答对引用的文档图片 URL 列表（无资产为空） |
 | `write_doc(department, path, content)` | **知识库写回专用**：向部门 `_wiki/` 目录写入/覆盖 md/txt；`path` 必须以 `_wiki/` 开头，部门原始文档不可写 |
 | `export_asset(path)` | 导出"可导出"标记的原始资产（审计留痕） |

@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     vision_model: str = "qwen-vl-max"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
+    # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖
+    public_base_url: str = "http://127.0.0.1:8000"
+    # 改动 9 服务端上下文安全带：MCP 工具单次返回上限（默认即安全值，可配）
+    max_read_lines: int = 1000       # read 单次硬上限（显式传大 limit 同样受约束）
+    max_search_results: int = 50     # search 命中硬上限
+    max_return_bytes: int = 524288   # 返回体积兜底（超长字段截断，防超长单行/异常大页）
 
 
 settings = Settings()

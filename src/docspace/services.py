@@ -53,6 +53,8 @@ def _resolve_doc(session: Session, user: UserContext, path: str) -> Document:
 
 def ingest_document(session: Session, tenant_id: int, department_id: int,
                     path: str, original_name: str, data: bytes) -> Document:
+    """上传文档。R3 起无阈值判定：图片文档/内嵌图走本地 RapidOCR（免费秒级），
+    全自动就绪；深度解析（VLM）为手动按需链路。"""
     fmt = path.rsplit(".", 1)[-1].lower() if "." in path else ""
     doc = Document(
         tenant_id=tenant_id,
@@ -99,16 +101,175 @@ def _ingest_native_text(session: Session, doc: Document, data: bytes) -> None:
 
 
 def _ingest_pipeline_text(session: Session, doc: Document, fmt: str, data: bytes) -> None:
-    """非文本格式：走归一化管线（M2），来源 extracted；失败保持 pending。"""
+    """非文本格式：走归一化管线（M2），来源 extracted；失败保持 pending。
+
+    M10 D3/D4/D7/D8：图片格式文档经 VLM 转述（source_type="vision"）——
+    R3 修订：改为本地 RapidOCR（source_type="ocr"，免费秒级，无网络依赖）；
+    文档内嵌图（PDF/OOXML/老格式）提取后逐张 OCR，段落拼入所属页末尾，
+    同时登记资产（document_assets + 对象存储，一次提取两用）。
+    OCR 依赖缺失/识别失败：纯图文档保持 pending；内嵌图段落标注跳过、
+    文本仍可读。视觉 API 未配置不影响本链路。
+    """
     from docspace.pipeline import extract
 
+    if fmt in _IMAGE_FORMATS:
+        result = extract(fmt, data)  # pipeline.image：RapidOCR 本地识别
+        if result is None:
+            doc.status = "pending"  # OCR 依赖缺失/识别失败 → pending（D8 降级），原文件保留
+            return
+        _write_view(session, doc, [(p.page, p.text) for p in result.pages],
+                    result.source_type, result.confidence)
+        # 视图写入成功后才登记资产（图片文档原文件即唯一资产 index=1, page=1）
+        _register_assets(session, doc, [(1, fmt, data)])
+        doc.status = "ready"
+        return
     result = extract(fmt, data)
     if result is None:
         doc.status = "pending"  # 格式不受支持或解析失败；原文件保留
         return
     pages = [(p.page, p.text) for p in result.pages]
+    pages, images = _merge_embedded_ocr(doc, fmt, data, pages)
     _write_view(session, doc, pages, result.source_type, result.confidence)
+    # 视图写入成功后才登记资产（失败不留半套资产；资产登记失败不阻断文档——
+    # get_images refresh=true 可随时补）
+    if images:
+        _register_assets(session, doc, images)
     doc.status = "ready"
+
+
+def _register_assets(session: Session, doc: Document,
+                     images: list[tuple[int, str, bytes]]) -> None:
+    """登记图片资产（M10）：字节写入对象存储 assets/{doc_id}/{index:04d}.{ext} +
+    DocumentAsset 元数据。仅登记尚不存在的 index（幂等；extract_images 重建时全量覆盖）。"""
+    storage = get_storage()
+    existing = {a.index for a in session.query(DocumentAsset)
+                .filter(DocumentAsset.document_id == doc.id).all()}
+    for i, (page, f, img) in enumerate(images, 1):
+        if i in existing:
+            continue
+        storage.put(doc.tenant_id, f"assets/{doc.id}/{i:04d}.{f}", img)
+        session.add(DocumentAsset(
+            tenant_id=doc.tenant_id, document_id=doc.id, page=page, index=i,
+            format=f, size_bytes=len(img), mime=_IMAGE_MIME.get(f, f"image/{f}")))
+
+
+def _vision_configured() -> bool:
+    return bool(settings.vision_api_key and settings.vision_base_url)
+
+
+def _extract_doc_images(fmt: str, data: bytes) -> list[tuple[int, str, bytes]]:
+    """按格式提取内嵌图片（M8 提取器分发，供转述融合与资产登记共用）。"""
+    if fmt == "pdf":
+        return _extract_pdf_images(data)
+    if fmt in _OOXML_MEDIA:
+        return _extract_ooxml_images(data, fmt)
+    if fmt in ("doc", "ppt", "xls"):
+        return _extract_legacy_images(data, fmt)
+    return []
+
+
+def _append_ocr_paragraphs(doc: Document, images: list[tuple[int, str, bytes]],
+                           pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """内嵌图 OCR 段落拼入所属页末尾（R3 D3/D5），返回新 pages。
+
+    标注「OCR 提取——非原文，关键信息请核对原图」+ 图片索引/格式；
+    单图 OCR 失败 → 段落标注「OCR 失败，可用 describe 查看原图」；
+    OCR 未识别到文字 → 标注提示走 describe。单图失败不阻断文档（D8）。
+    图片列表由调用方在视图写入成功后登记资产。
+    """
+    from docspace.ocr import ocr_text
+
+    if not images:
+        return pages
+    page_text = {p: t for p, t in pages}
+    for index, (page, f, img) in enumerate(images, 1):
+        try:
+            text = ocr_text(img)
+        except Exception:
+            para = f"（本页图片 {index}（{f}）OCR 失败，可用 describe 查看原图）"
+        else:
+            if text.strip():
+                para = (f"（本页图片 {index}（{f}）OCR 提取——非原文，"
+                        f"关键信息请核对原图）\n{text}")
+            else:
+                para = (f"（本页图片 {index}（{f}）OCR 未识别到文字，"
+                        "可用 describe 查看原图）")
+        page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
+    # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
+    # 新页追加在末尾（视图行号架构不变：页间连续写入）
+    out = [(p, page_text[p]) for p, _ in pages]
+    out += [(pg, page_text[pg]) for pg in page_text if pg not in dict(pages)]
+    return out
+
+
+def _merge_embedded_ocr(doc: Document, fmt: str, data: bytes,
+                        pages: list[tuple[int, str]]
+                        ) -> tuple[list[tuple[int, str]], list[tuple[int, str, bytes]]]:
+    """内嵌图 OCR 融合（R3 上传链路）：提取图片 → OCR 段落拼入所属页末尾。
+
+    返回 (新 pages, 提取的图片列表)；提取失败不阻断文本页写入。
+    """
+    try:
+        images = _extract_doc_images(fmt, data)
+    except Exception:
+        return pages, []  # 提取失败不阻断文本页写入
+    if not images:
+        return pages, []
+    return _append_ocr_paragraphs(doc, images, pages), images
+
+
+def _append_vlm_paragraphs(session: Session, doc: Document,
+                           images: list[tuple[int, str, bytes]],
+                           pages: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """内嵌图 VLM 转述段落拼入所属页末尾（M10 D7，深度解析层），返回新 pages。
+
+    单图转述失败或视觉未配置 → 段落标注跳过，不阻断文档文本（D8）。
+    VisionCache 命中不重复调用 API（幂等）。
+    """
+    from docspace.vision import transcribe_image
+
+    if not images:
+        return pages
+    page_text = {p: t for p, t in pages}
+    for index, (page, f, img) in enumerate(images, 1):
+        try:
+            text = transcribe_image(session, doc, img,
+                                    _IMAGE_MIME.get(f, f"image/{f}"), page=index)
+        except Exception:
+            text = None
+        if text is None:
+            if _vision_configured():
+                marker = (f"（本页图片 {index}（{f}）转述失败——视觉 API 调用异常，"
+                          "可用 describe/get_images 查看原图）")
+            else:
+                marker = (f"（本页图片 {index}（{f}）转述跳过——视觉 API 未配置，"
+                          "可用 describe/get_images 查看原图）")
+            para = marker
+        else:
+            para = (f"（本页图片 {index}（{f}）转述——视觉模型解读，非原文，"
+                    f"关键信息请查看原图）\n{text}")
+        page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
+    # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
+    # 新页追加在末尾（视图行号架构不变：页间连续写入）
+    out = [(p, page_text[p]) for p, _ in pages]
+    out += [(pg, page_text[pg]) for pg in page_text if pg not in dict(pages)]
+    return out
+
+
+def _merge_embedded_transcriptions(session: Session, doc: Document, fmt: str,
+                                   data: bytes,
+                                   pages: list[tuple[int, str]]
+                                   ) -> tuple[list[tuple[int, str]], list[tuple[int, str, bytes]]]:
+    """内嵌图 VLM 转述段落拼入所属页末尾（深度解析链路，R3 保留），
+    返回 (新 pages, 提取的图片列表)。提取失败不阻断文本页写入。
+    """
+    try:
+        images = _extract_doc_images(fmt, data)
+    except Exception:
+        return pages, []  # 提取失败不阻断文本页写入
+    if not images:
+        return pages, []
+    return _append_vlm_paragraphs(session, doc, images, pages), images
 
 
 def _write_view(session: Session, doc: Document, pages: list[tuple[int, str]],
@@ -196,7 +357,8 @@ def write_doc(session: Session, user: UserContext, department: str,
 
 
 # ---- M8 原图提取 ----
-_IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp"}
+# M10 D3：图片格式文档全量 7 种（png/jpg/jpeg/webp/gif/bmp/tiff）直取 + VLM 转述
+_IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
 MAX_ASSETS = 100          # 单文档提取上限（张），超限截断并标注
 MAX_ASSET_BYTES = 50 * 1024 * 1024  # 单文档提取总字节上限
 _IMAGE_MIME = {
@@ -206,6 +368,91 @@ _IMAGE_MIME = {
     "emf": "image/emf", "wmf": "image/wmf",  # 矢量图直通存储，展示兼容留待阶段 B
 }
 _OOXML_MEDIA = {"docx": "word/media/", "pptx": "ppt/media/", "xlsx": "xl/media/"}
+
+
+# ---- 资源访问通道（M10 D1）：签名 URL ----
+def _resolve_doc_by_id(session: Session, user: UserContext, doc_id: int) -> Document:
+    """按文档 id 解析 + 可见性校验（asset_url 等场景只有 id 没有路径）。"""
+    doc = session.get(Document, doc_id)
+    if doc is None:
+        raise ValueError(f"文档不存在: id={doc_id}")
+    dept_ids = [d.id for d in _visible_departments(session, user)]
+    if doc.department_id not in dept_ids:
+        raise PermissionError(f"无权访问该文档: id={doc_id}")
+    return doc
+
+
+def sign_asset_url(asset: DocumentAsset, ttl: int = 600) -> str:
+    """HMAC 签名资产访问 URL（无权限校验——调用方须先完成可见性校验）。
+
+    签名消息 = f"{path}:{expiry_ts}"，密钥 = DOCSPACE_ADMIN_SECRET；
+    URL 形态 /assets/{tenant_id}/{doc_id}/{index:04d}.{ext}?token=..&expires=..。
+    短时效（默认 10 分钟），过期后由调用方重新签发（工具/接口幂等）。
+    """
+    import hashlib
+    import hmac
+    import time
+
+    path = f"{asset.tenant_id}/{asset.document_id}/{asset.index:04d}.{asset.format}"
+    expires = int(time.time()) + ttl
+    token = hmac.new(settings.admin_secret.encode("utf-8"),
+                     f"{path}:{expires}".encode("utf-8"),
+                     hashlib.sha256).hexdigest()
+    return (f"{settings.public_base_url.rstrip('/')}/assets/{path}"
+            f"?token={token}&expires={expires}")
+
+
+def verify_asset_token(token: str, path: str, expires: str) -> bool:
+    """校验资产访问 token：时效 + 路径匹配（HMAC 恒定时间比较）。"""
+    import hashlib
+    import hmac
+    import time
+
+    try:
+        exp = int(expires)
+    except (TypeError, ValueError):
+        return False
+    if exp < int(time.time()):
+        return False
+    expected = hmac.new(settings.admin_secret.encode("utf-8"),
+                        f"{path}:{expires}".encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, token)
+
+
+def asset_url(session: Session, user: UserContext, doc_id: int, index: int,
+              ttl: int = 600) -> str:
+    """签发资产访问 URL：可见性校验（_resolve_doc_by_id）+ 资产存在校验 + 签名。
+
+    MCP 侧统一入口（get_images/find_qa 等）；管理后台场景可见性已由 JWT 层
+    单独校验（_visible_dept_ids），直接使用 sign_asset_url 即可。
+    """
+    doc = _resolve_doc_by_id(session, user, doc_id)
+    asset = (session.query(DocumentAsset)
+             .filter(DocumentAsset.document_id == doc.id,
+                     DocumentAsset.index == index).first())
+    if asset is None:
+        raise ValueError(f"图片资源不存在: doc={doc.id} index={index}")
+    return sign_asset_url(asset, ttl)
+
+
+def list_images(session: Session, user: UserContext, path: str) -> dict:
+    """只读资产清单（get_images refresh=false 路径）：不触发重建。
+
+    M10 起上传即登记资产（图片文档 + 内嵌图），因此正常文档直接返回已登记
+    清单即可；无资产时返回空 + note 提示（存量 M8 文档可用 refresh=true 提取）。
+    """
+    doc = _resolve_doc(session, user, path)
+    assets = (session.query(DocumentAsset)
+              .filter(DocumentAsset.document_id == doc.id)
+              .order_by(DocumentAsset.index).all())
+    images = [{"index": a.index, "page": a.page, "format": a.format,
+               "size_bytes": a.size_bytes, "mime": a.mime,
+               "url": sign_asset_url(a)} for a in assets]
+    note = None
+    if not images:
+        note = "该文档无已登记图片资产（M10 前存量文档可 refresh=true 提取）"
+    return {"path": path, "images": images, "truncated": False, "note": note}
 
 
 def _extract_pdf_images(data: bytes) -> list[tuple[int, str, bytes]]:
@@ -276,6 +523,82 @@ def _extract_legacy_images(data: bytes, fmt: str) -> list[tuple[int, str, bytes]
     return _extract_ooxml_images(converted, target)
 
 
+def transcribe_document(session: Session, doc: Document) -> bool:
+    """单文档深度解析（R3 语义：VLM 语义层；R2 改动 11 手动解析 + scripts 批量共用）。
+
+    图片格式：VLM 转述原文件 → 重写视图（source_type="vision"）→ ready；失败保持原状态。
+    内嵌图格式：重新提取文本页 → OCR 文字层段落（R3，本地秒级）→ VLM 语义层段落
+    （VisionCache 命中不重调 API）→ 重写视图 → ready。幂等：VLM 走 VisionCache，
+    重复执行不重复烧 API；已有 OCR 段落不重复追加（重新生成同内容）。
+    """
+    from docspace.vision import transcribe_image
+
+    if doc.format in _IMAGE_FORMATS:
+        raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
+        mime = _IMAGE_MIME.get(doc.format, f"image/{doc.format}")
+        try:
+            text = transcribe_image(session, doc, raw, mime, page=1)
+        except Exception:
+            return False
+        if text is None:
+            return False  # 视觉 API 未配置或转述失败 → 保持 pending
+        _register_assets(session, doc, [(1, doc.format, raw)])
+        session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
+        _write_view(session, doc, [(1, text)], "vision", 0.5)
+        doc.status = "ready"
+        return True
+    from docspace.pipeline import extract
+
+    raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
+    result = extract(doc.format, raw)
+    if result is None:
+        return False
+    pages = [(p.page, p.text) for p in result.pages]
+    try:
+        images = _extract_doc_images(doc.format, raw)
+    except Exception:
+        images = []  # 提取失败不阻断深度解析（文本页照常写入）
+    pages = _append_ocr_paragraphs(doc, images, pages)      # OCR 文字层（本地）
+    pages = _append_vlm_paragraphs(session, doc, images, pages)  # VLM 语义层
+    session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
+    _write_view(session, doc, pages, result.source_type, result.confidence)
+    if images:
+        _register_assets(session, doc, images)
+    doc.status = "ready"
+    return True
+
+
+def ocr_document(session: Session, doc: Document) -> bool:
+    """单文档补 OCR（R3 改动 5：scripts/ocr_images 核心，幂等）。
+
+    图片格式：RapidOCR 识别原文件 → 重写视图（source_type="ocr"）→ ready；
+    失败保持原状态。内嵌图格式：重新提取文本页 + OCR 段落 → 重写视图 → ready。
+    OCR 为本地能力（无 API 费用），重复执行无副作用。
+    """
+    from docspace.pipeline import extract
+
+    raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
+    result = extract(doc.format, raw)
+    if result is None:
+        return False  # OCR 依赖缺失/识别失败 → 保持原状态
+    pages = [(p.page, p.text) for p in result.pages]
+    images: list[tuple[int, str, bytes]] = []
+    if doc.format not in _IMAGE_FORMATS:
+        try:
+            images = _extract_doc_images(doc.format, raw)
+        except Exception:
+            images = []
+        pages = _append_ocr_paragraphs(doc, images, pages)
+    session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
+    _write_view(session, doc, pages, result.source_type, result.confidence)
+    if doc.format in _IMAGE_FORMATS:
+        _register_assets(session, doc, [(1, doc.format, raw)])
+    elif images:
+        _register_assets(session, doc, images)
+    doc.status = "ready"
+    return True
+
+
 def extract_images(session: Session, user: UserContext, path: str) -> dict:
     """提取文档的全部原始图片资源（原图提取，非 OCR）。
 
@@ -284,7 +607,7 @@ def extract_images(session: Session, user: UserContext, path: str) -> dict:
     提取物存对象存储 assets/{doc_id}/{index:04d}.{ext}，元数据登记 document_assets。
     单文档上限 MAX_ASSETS 张 / MAX_ASSET_BYTES 字节，超限截断并标注（不丢原文档）。
     重复调用重建（删旧资产 → 重新提取），保证与文档当前内容一致。
-    url 字段为多模态回答预留（阶段 B 设计），本期返回 None。
+    url 为资源访问通道签发的短时效签名 URL（10 分钟，过期重新调用本函数获取）。
     """
     doc = _resolve_doc(session, user, path)
     raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
@@ -322,10 +645,16 @@ def extract_images(session: Session, user: UserContext, path: str) -> dict:
         session.add(DocumentAsset(
             tenant_id=doc.tenant_id, document_id=doc.id, page=page, index=i,
             format=f, size_bytes=len(img), mime=_IMAGE_MIME.get(f, f"image/{f}")))
+    session.flush()
+    images = []
+    for i, (p, f, img) in enumerate(kept, 1):
+        asset = (session.query(DocumentAsset)
+                 .filter(DocumentAsset.document_id == doc.id,
+                         DocumentAsset.index == i).first())
+        url = sign_asset_url(asset) if asset is not None else None
+        images.append({"index": i, "page": p, "format": f, "size_bytes": len(img),
+                       "mime": _IMAGE_MIME.get(f, f"image/{f}"), "url": url})
     session.commit()
-    images = [{"index": i, "page": p, "format": f, "size_bytes": len(img),
-               "mime": _IMAGE_MIME.get(f, f"image/{f}"), "url": None}
-              for i, (p, f, img) in enumerate(kept, 1)]
     note = None
     if truncated:
         note = f"提取截断：达到上限（{MAX_ASSETS} 张 / {MAX_ASSET_BYTES // (1024 * 1024)}MB），部分图片未提取"
@@ -343,8 +672,10 @@ def collect_qualifications(session: Session, user: UserContext,
                            path: str | None = None) -> dict:
     """资质归集（M8）：可见部门文档 → 提取图片 → 逐张视觉判断 → 结构化资质清单。
 
-    清单条目：{"name", "org", "valid_until", "document", "asset_index", "sources"}；
-    同名称+同机构的资质跨文档合并去重（sources 追加其他来源）。
+    清单条目：{"name", "org", "valid_until", "document", "asset_index", "sources",
+    "images": [签名 URL 列表]}；每条资质附来源图片的短时效访问 URL（M10 D1，
+    agent 可下载原图核对关键信息）。同名称+同机构的资质跨文档合并去重
+    （sources 追加其他来源）。
     关键信息（编号/有效期/机构）来自视觉提炼，非原文——调用方须回读原文核实
     （P5 谨慎规则），清单标注来源文档路径供复核。
     视觉 API 未配置或单张判断失败：跳过该图并计入 note，不阻断整体归集。
@@ -400,6 +731,7 @@ def collect_qualifications(session: Session, user: UserContext,
                     "valid_until": (j.get("valid_until") or "").strip(),
                     "document": source, "asset_index": img["index"],
                     "sources": [source],
+                    "images": [img["url"]],
                 })
             else:
                 for q in quals:
@@ -513,10 +845,20 @@ def read_doc(session: Session, user: UserContext, path: str,
         }
     total_lines = sum(v.line_count for v in views)
     start = offset or 0
-    count = total_lines - start if limit is None else limit
+    requested = total_lines - start if limit is None else limit
+    # 改动 9 安全带：单次返回硬上限（显式传大 limit 同样截断）
+    count = min(requested, settings.max_read_lines)
+    truncated = count < requested
     lines = _read_view_lines(view_path, start, count)
     first = views[0]
-    return {
+    result = {
         "path": path, "lines": lines, "total_lines": total_lines,
         "source_type": first.source_type, "confidence": first.confidence,
     }
+    if truncated:
+        # next_offset 仅在截断时返回（完整读取省略）；服务端计算续读起点，agent 免心算
+        result["truncated"] = True
+        result["note"] = (f"内容较长（共 {total_lines} 行），已截断前 {count} 行，"
+                          "请用 offset/limit 分段读取")
+        result["next_offset"] = start + count
+    return result

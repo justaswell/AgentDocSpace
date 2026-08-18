@@ -1,41 +1,11 @@
 <template>
   <div>
-    <el-card style="margin-bottom: 16px">
-      <div class="toolbar">
-        <el-button type="primary" @click="deptDialog = true">新建部门</el-button>
-        <span class="spacer" />
-      </div>
-      <el-table :data="pagedDepts" stripe empty-text="暂无部门空间">
-        <el-table-column prop="name" label="部门" min-width="160" />
-        <el-table-column label="类型" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.is_shared ? 'success' : 'info'" size="small">
-              {{ row.is_shared ? '共享区' : '部门空间' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="doc_count" label="文档数" width="100" />
-        <el-table-column label="操作" width="100">
-          <template #default="{ row }">
-            <el-popconfirm :title="row.doc_count ? '部门下还有文档，无法删除' : '确认删除该部门？'"
-                           @confirm="removeDept(row)">
-              <template #reference><el-button link type="danger">删除</el-button></template>
-            </el-popconfirm>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-pagination style="margin-top: 12px; justify-content: flex-end"
-                     layout="total, sizes, prev, pager, next" :total="depts.length"
-                     v-model:current-page="deptPage" v-model:page-size="pageSize"
-                     :page-sizes="[4, 10, 20]" background @size-change="onSizeChange" />
-    </el-card>
-
     <el-card>
       <div class="toolbar">
-        <el-button type="primary" @click="dialogOpen = true">新建用户</el-button>
+        <el-button type="primary" @click="openCreate">新建用户</el-button>
         <span class="spacer" />
       </div>
-      <el-table :data="pagedUsers" stripe empty-text="暂无用户">
+      <el-table :data="rows" stripe empty-text="暂无用户">
         <el-table-column prop="username" label="姓名" min-width="140" />
         <el-table-column label="角色" width="130">
           <template #default="{ row }">
@@ -64,8 +34,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="280">
+        <el-table-column label="操作" min-width="320">
           <template #default="{ row }">
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" @click="genKey(row)">生成密钥</el-button>
             <el-popconfirm title="吊销后该用户的所有 agent 连接将立即失效" @confirm="revoke(row)">
               <template #reference><el-button link type="danger" :disabled="!row.has_key">吊销</el-button></template>
@@ -82,17 +53,19 @@
         </el-table-column>
       </el-table>
       <el-pagination style="margin-top: 12px; justify-content: flex-end"
-                     layout="total, sizes, prev, pager, next" :total="users.length"
-                     v-model:current-page="userPage" v-model:page-size="pageSize"
-                     :page-sizes="[4, 10, 20]" background @size-change="onSizeChange" />
+                     layout="total, sizes, prev, pager, next" :total="total"
+                     v-model:current-page="currentPage" v-model:page-size="pageSize"
+                     :page-sizes="[10, 15, 20]" background
+                     @size-change="load" @current-change="load" />
     </el-card>
 
-    <!-- 新建用户弹窗（M9：角色三态 + 部门控件三态） -->
-    <el-dialog v-model="dialogOpen" title="新建用户" width="480px">
+    <!-- 新建/编辑用户弹窗（M9：角色三态 + 部门控件三态；R2 改动 10：复用新建，提交 PATCH） -->
+    <el-dialog v-model="dialogOpen" :title="editingId ? '编辑用户' : '新建用户'" width="480px">
       <el-form label-width="90px">
         <el-form-item label="姓名"><el-input v-model="form.username" /></el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="form.role" style="width: 100%" @change="onRoleChange">
+          <el-select v-model="form.role" style="width: 100%" @change="onRoleChange"
+                     :disabled="editingId && currentRole === 'dept_admin'">
             <el-option label="超管（全部部门）" value="admin" />
             <el-option label="部门管理员（可多选部门）" value="dept_admin" />
             <el-option label="普通用户（唯一部门）" value="user" />
@@ -117,7 +90,7 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" @click="createUser">提交</el-button>
+        <el-button type="primary" @click="editingId ? saveEdit() : createUser()">提交</el-button>
       </template>
     </el-dialog>
 
@@ -135,20 +108,6 @@
       </div>
       <template #footer><el-button type="primary" @click="keyDialog = false">我已保存</el-button></template>
     </el-dialog>
-
-    <!-- 新建部门弹窗 -->
-    <el-dialog v-model="deptDialog" title="新建部门" width="420px">
-      <el-form label-width="90px">
-        <el-form-item label="部门名"><el-input v-model="deptForm.name" /></el-form-item>
-        <el-form-item label="共享区">
-          <el-switch v-model="deptForm.is_shared" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="deptDialog = false">取消</el-button>
-        <el-button type="primary" @click="createDept">提交</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -157,37 +116,20 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
-const users = ref([])
-const depts = ref([])
-const deptDialog = ref(false)
-const deptForm = reactive({ name: '', is_shared: false })
+const rows = ref([])
+const total = ref(0)
+const currentPage = ref(1)
+const pageSize = ref(15)
 const dialogOpen = ref(false)
+const editingId = ref(null)
 const form = reactive({ username: '', role: 'user', department_ids: [], department_id: null, generate_key: false })
+// 当前登录角色（localStorage 由 Login.vue 写入）：dept_admin 编辑时角色控件禁用（后端仅超管可改角色）
+const currentRole = JSON.parse(localStorage.getItem('docspace_user') || '{}').role || ''
 const keyDialog = ref(false)
 const plainKey = ref('')
 
-// 分页：部门/用户表各自独立页码，每页 4 条（可切换 4/10/20）
-const pageSize = ref(4)
-const deptPage = ref(1)
-const userPage = ref(1)
-const pagedDepts = computed(() =>
-  depts.value.slice((deptPage.value - 1) * pageSize.value, deptPage.value * pageSize.value))
-const pagedUsers = computed(() =>
-  users.value.slice((userPage.value - 1) * pageSize.value, userPage.value * pageSize.value))
-
-function onSizeChange() {
-  deptPage.value = 1
-  userPage.value = 1
-}
-
-function clampPages() {
-  const maxDept = Math.max(1, Math.ceil(depts.value.length / pageSize.value))
-  const maxUser = Math.max(1, Math.ceil(users.value.length / pageSize.value))
-  deptPage.value = Math.min(deptPage.value, maxDept)
-  userPage.value = Math.min(userPage.value, maxUser)
-}
-
 const deptNameMap = ref({})
+const depts = ref([])
 // 共享区自动对所有用户可见（D4/D6），不作为「所属部门」供选择
 const selectableDepts = computed(() => depts.value.filter((d) => !d.is_shared))
 
@@ -195,10 +137,19 @@ function deptNames(ids) {
   return (ids || []).map((id) => deptNameMap.value[id] || `#${id}`).join('、')
 }
 
+// 服务端分页（M10）：与 Audit.vue 同款模式，page-sizes 10/15/20 默认 15
 async function load() {
-  const { data } = await api.get('/users')
-  users.value = data
-  clampPages()
+  const params = { page: currentPage.value, page_size: pageSize.value }
+  const { data } = await api.get('/users', { params })
+  rows.value = data.items || []
+  total.value = data.total ?? rows.value.length
+}
+
+// 部门下拉需全量（新建用户弹窗选择部门，不传分页参数——后端保持旧调用兼容）
+async function loadDepts() {
+  const { data } = await api.get('/departments')
+  depts.value = Array.isArray(data) ? data : (data.items || [])
+  deptNameMap.value = Object.fromEntries(depts.value.map((d) => [d.id, d.name]))
 }
 
 function onRoleChange() {
@@ -209,7 +160,7 @@ function onRoleChange() {
 function validateDepartments() {
   if (form.role === 'admin') return true
   if (!selectableDepts.value.length) {
-    ElMessage.warning('暂无可选部门，请先创建部门空间')
+    ElMessage.warning('暂无可选部门，请先在「部门管理」创建部门空间')
     return false
   }
   if (form.role === 'dept_admin' && !form.department_ids.length) {
@@ -238,6 +189,50 @@ async function createUser() {
   if (data.key) showKey(data.key)
   ElMessage.success('用户已创建')
   load()
+}
+
+// R2 改动 10：编辑用户——复用新建弹窗（姓名 + 角色三态 + 部门三态），提交 PATCH
+function openEdit(row) {
+  editingId.value = row.id
+  form.username = row.username
+  form.role = row.role
+  form.department_ids = row.role === 'admin' ? [] : [...(row.department_ids || [])]
+  form.department_id = row.role === 'user' ? (row.department_ids?.[0] || null) : null
+  form.generate_key = false
+  loadDepts()  // 弹窗打开时重拉部门（新建部门后立刻可选）
+  dialogOpen.value = true
+}
+
+async function saveEdit() {
+  if (!form.username.trim()) {
+    ElMessage.warning('请输入姓名')
+    return
+  }
+  if (!validateDepartments()) return
+  const department_ids = form.role === 'user'
+    ? (form.department_id ? [form.department_id] : [])
+    : form.department_ids
+  await api.patch(`/users/${editingId.value}`, {
+    username: form.username.trim(),
+    role: form.role,
+    department_ids,
+  })
+  dialogOpen.value = false
+  editingId.value = null
+  ElMessage.success('用户已更新')
+  load()
+}
+
+// 新建弹窗打开时也重拉部门（部门新增后立刻可选；编辑弹窗同样处理）
+function openCreate() {
+  editingId.value = null
+  form.username = ''
+  form.role = 'user'
+  form.department_ids = []
+  form.department_id = null
+  form.generate_key = false
+  loadDepts()
+  dialogOpen.value = true
 }
 
 function showKey(key) {
@@ -292,28 +287,6 @@ function copyKey() {
   } else {
     fallback()
   }
-}
-
-async function loadDepts() {
-  const { data } = await api.get('/departments')
-  depts.value = data
-  deptNameMap.value = Object.fromEntries(data.map((d) => [d.id, d.name]))
-  clampPages()
-}
-
-async function createDept() {
-  await api.post('/departments', deptForm)
-  deptDialog.value = false
-  deptForm.name = ''
-  deptForm.is_shared = false
-  ElMessage.success('部门已创建')
-  loadDepts()
-}
-
-async function removeDept(row) {
-  await api.delete(`/departments/${row.id}`)
-  ElMessage.success('已删除')
-  loadDepts()
 }
 
 onMounted(() => { load(); loadDepts() })

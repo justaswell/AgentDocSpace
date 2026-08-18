@@ -12,19 +12,42 @@
         <el-button @click="search">搜索</el-button>
         <el-button type="primary" plain @click="openWiki">WIKI</el-button>
         <input ref="dirInput" type="file" webkitdirectory multiple hidden @change="onDirSelected" />
+        <input ref="fileInput" type="file" multiple hidden @change="onFileSelected" />
         <el-button :disabled="!dept" @click="dirInput.click()">选择文件夹</el-button>
+        <el-button :disabled="!dept" @click="fileInput.click()">选择文件</el-button>
         <el-button type="primary" :disabled="!dept || !pendingFiles.length || uploading"
                    :loading="uploading" @click="uploadBatch">
           上传 {{ pendingFiles.length }} 个文件
         </el-button>
+        <!-- R2 改动 11：全选/取消全选（勾选全部叶子文档） -->
+        <el-button :disabled="!docs.length" @click="toggleSelectAll">
+          {{ allSelected ? '取消全选' : '全选' }}
+        </el-button>
+        <!-- R2 改动 11：多选批量操作（仅叶子文档可勾选） -->
+        <el-popconfirm v-if="checkedDocs.length"
+                       :title="`确认删除选中的 ${checkedDocs.length} 篇文档？删除后 agent 无法读取且不可恢复`"
+                       @confirm="batchDelete">
+          <template #reference><el-button type="danger" plain :disabled="uploading">批量删除（{{ checkedDocs.length }}）</el-button></template>
+        </el-popconfirm>
+        <el-button v-if="checkedDocs.length" type="warning" plain
+                   :disabled="uploading || anyProcessing" @click="batchTranscribe">
+          深度解析（{{ checkedDocs.length }}）
+        </el-button>
+        <!-- R2 改动 11：一键清空当前筛选部门（强确认防误删） -->
+        <el-button type="danger" :disabled="!dept || uploading" @click="clearDept">清空部门</el-button>
       </div>
       <div v-if="skipped.length" style="color: #e6a23c; font-size: 13px; margin-bottom: 10px">
         已跳过 {{ skipped.length }} 个不支持的文件：{{ skipped.slice(0, 5).join('、') }}{{ skipped.length > 5 ? ' 等' : '' }}
       </div>
-      <el-tree :data="treeData" node-key="key" default-expand-all
-               :expand-on-click-node="false" empty-text="还没有文档，点击右上角「选择文件夹」上传">
+      <el-tree ref="treeRef" :data="treeData" node-key="key" default-expand-all
+               show-checkbox check-strictly :props="{ disabled: 'disabled' }"
+               :expand-on-click-node="false" empty-text="还没有文档，点击右上角「选择文件夹」或「选择文件」上传"
+               @check="onCheck">
         <template #default="{ data }">
           <div v-if="data.doc" class="doc-node">
+            <!-- M10：图片格式文档行内缩略图（点击打开预览面板） -->
+            <el-image v-if="data.doc.thumb_url" :src="data.doc.thumb_url"
+                      fit="cover" class="doc-thumb" @click.stop="preview(data.doc)" />
             <span class="doc-name">{{ data.doc.path }}</span>
             <el-tag size="small" :type="data.doc.status === 'ready' ? 'success' : 'info'">
               {{ statusText(data.doc.status) }}
@@ -33,6 +56,10 @@
             <span class="doc-actions">
               <el-switch :model-value="data.doc.is_exportable" size="small"
                          @change="(v) => toggleExport(data.doc, v)" />
+              <!-- R3：行内深度解析（VLM 语义层；OCR 文字层已随上传全自动） -->
+              <el-button v-if="canTranscribe(data.doc)" link type="warning" size="small"
+                         :disabled="anyProcessing" @click.stop="transcribeOne(data.doc)">深度解析</el-button>
+              <el-button link type="primary" size="small" @click.stop="preview(data.doc)">预览</el-button>
               <el-button link type="primary" size="small" @click.stop="download(data.doc)">下载</el-button>
               <el-popconfirm title="删除后 agent 将无法读取该文档，且不可恢复" @confirm="remove(data.doc)">
                 <template #reference><el-button link type="danger" size="small" @click.stop>删除</el-button></template>
@@ -95,12 +122,41 @@
         </el-form-item>
       </el-form>
     </el-dialog>
+
+    <!-- M10 文档图片预览面板：图片文档 = 原图 + VLM 转述文本；普通文档 = 内嵌图缩略图网格 -->
+    <el-dialog v-model="previewVisible" :title="previewTitle" width="860px" top="6vh">
+      <div v-if="previewLoading" class="preview-loading">加载中…</div>
+      <template v-else>
+        <!-- 图片格式文档：原图 + 转述文本视图 -->
+        <template v-if="previewIsImageDoc">
+          <div class="preview-grid">
+            <img v-if="previewAssets.length" :src="previewAssets[0].url" class="preview-img" alt="原图" />
+            <el-empty v-else description="无图片资源" :image-size="60" />
+          </div>
+          <div class="preview-text">
+            <div class="preview-text-head">VLM 转述文本（视觉模型解读，非原文；关键信息请核对原图）</div>
+            <pre class="preview-pre">{{ previewText || '（文档无转述文本）' }}</pre>
+          </div>
+        </template>
+        <!-- 普通文档：内嵌图缩略图网格，点击放大 -->
+        <template v-else>
+          <div v-if="previewAssets.length" class="preview-grid">
+            <div v-for="a in previewAssets" :key="a.index" class="thumb-cell">
+              <el-image :src="a.url" :preview-src-list="previewSrcList" :initial-index="a.index - 1"
+                        fit="contain" class="thumb-img" />
+              <div class="thumb-meta">#{{ a.index }} · {{ a.format }} · {{ fmtBytes(a.size_bytes) }}</div>
+            </div>
+          </div>
+          <el-empty v-else description="该文档未提取到内嵌图片（扫描件 PDF 页图请用 describe）" :image-size="80" />
+        </template>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import { DEFAULT_CATEGORIES, DEFAULT_EXTRACTION, PROMPT_TEMPLATE } from './wikiPrompt'
 
@@ -108,6 +164,87 @@ const depts = ref([])
 const dept = ref('')
 const docs = ref([])
 const keyword = ref('')
+
+// ---- R2 改动 11：多选批量操作 + processing 轮询 ----
+const treeRef = ref(null)
+const checkedDocIds = ref([])
+const checkedDocs = computed(() => docs.value.filter((d) => checkedDocIds.value.includes(d.id)))
+const anyProcessing = computed(() => docs.value.some((d) => d.status === 'processing'))
+let pollTimer = null
+
+function onCheck() {
+  checkedDocIds.value = (treeRef.value?.getCheckedNodes() || [])
+    .filter((n) => n.doc).map((n) => n.doc.id)
+}
+
+// R2：全选/取消全选——勾选全部叶子文档节点（目录节点 disabled 不可勾选）
+const allDocKeys = computed(() => {
+  const keys = []
+  const walk = (nodes) => {
+    for (const n of nodes) {
+      if (n.doc) keys.push(n.key)
+      if (n.children?.length) walk(n.children)
+    }
+  }
+  walk(treeData.value)
+  return keys
+})
+const allSelected = computed(() => allDocKeys.value.length > 0
+  && checkedDocIds.value.length === allDocKeys.value.length)
+
+function toggleSelectAll() {
+  if (!treeRef.value) return
+  treeRef.value.setCheckedKeys(allSelected.value ? [] : allDocKeys.value)
+  onCheck()  // setCheckedKeys 后同步勾选状态（幂等）
+}
+
+function canTranscribe(doc) {
+  return doc.status === 'pending' && (IMAGE_DOC_FORMATS.has(doc.format) || doc.has_assets)
+}
+
+async function transcribeOne(doc) {
+  await api.post('/docs/transcribe', { doc_ids: [doc.id] })
+  ElMessage.success('已提交深度解析，完成后自动就绪')
+  load()
+}
+
+async function batchTranscribe() {
+  const { data } = await api.post('/docs/transcribe', { doc_ids: checkedDocIds.value })
+  if (data.skipped && data.skipped.length) {
+    ElMessage.warning(`已跳过 ${data.skipped.length} 个无图片内容的文档`)
+  } else {
+    ElMessage.success(`已提交 ${data.processing?.length || 0} 个文档深度解析，完成后自动就绪`)
+  }
+  load()
+}
+
+async function batchDelete() {
+  const { data } = await api.post('/docs/batch-delete', { doc_ids: checkedDocIds.value })
+  ElMessage.success(`已删除 ${data.deleted} 个${data.failed ? `，${data.failed} 个失败` : ''}`)
+  load()
+}
+
+async function clearDept() {
+  const dep = depts.value.find((d) => d.name === dept.value)
+  const count = docs.value.filter((d) => d.dept === dept.value).length
+  try {
+    await ElMessageBox.confirm(
+      `将删除部门「${dept.value}」下的全部 ${count} 篇文档（含图片资产），且不可恢复。确定清空？`,
+      '清空部门', { type: 'warning', confirmButtonText: '确定清空', cancelButtonText: '取消' })
+  } catch { return }
+  const { data } = await api.post(`/departments/${dep.id}/docs/clear`)
+  ElMessage.success(`已清空 ${data.deleted} 篇文档`)
+  load()
+}
+
+function schedulePoll() {
+  if (pollTimer) return
+  pollTimer = setInterval(() => { load() }, 3000)
+}
+
+function stopPoll() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+}
 
 // ---- llmwiki《WIKI》弹窗 ----
 const wikiVisible = ref(false)
@@ -190,6 +327,10 @@ async function load() {
   // 不分页：/api/admin/docs 不传 page 时返回全量平铺数组（树形一次渲染完整目录）
   docs.value = Array.isArray(docsData) ? docsData : (docsData.items || [])
   depts.value = deptRows
+  onCheck()  // 数据刷新后同步勾选状态（load 可能删除了文档）
+  // R2 改动 11：有 processing 行时 3s 轮询，全部非 processing 停止
+  if (anyProcessing.value) schedulePoll()
+  else stopPoll()
 }
 
 function search() {
@@ -197,6 +338,7 @@ function search() {
 }
 
 // 树形数据：部门为一级节点，path 按 / 分段展开子目录，叶子 = 文档
+// R2：目录节点 disabled（勾选仅叶子生效，配合 show-checkbox + check-strictly）
 const treeData = computed(() => {
   const map = new Map()
   const roots = []
@@ -212,7 +354,11 @@ const treeData = computed(() => {
         map.set(key, node)
         parent.push(node)
       }
-      if (i === segs.length - 1) node.doc = item
+      if (i === segs.length - 1) {
+        node.doc = item
+      } else if (!node.disabled) {
+        node.disabled = true  // 目录节点禁勾选（仅叶子文档可选）
+      }
       parent = node.children
     }
   }
@@ -220,30 +366,73 @@ const treeData = computed(() => {
 })
 
 const dirInput = ref(null)
+const fileInput = ref(null)
 const pendingFiles = ref([])  // {raw, path, size}
 const skipped = ref([])
 const results = ref([])
 const uploading = ref(false)
 const progress = ref(0)
-// 与后端 TEXT_FORMATS + pipeline._HANDLERS 一致；图片（PaddleOCR 未装）不属"能解析"
-const SUPPORTED = new Set(['txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls'])
+// 与后端 TEXT_FORMATS + pipeline._HANDLERS 一致；M10 起图片格式（png/jpg 等）
+// 上传即 VLM 转述，属"能解析"——支持上传
+const SUPPORTED = new Set(['txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls',
+                           'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'])
+
+// ---- M10 文档图片预览 ----
+const IMAGE_DOC_FORMATS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'])
+const previewVisible = ref(false)
+const previewTitle = ref('')
+const previewLoading = ref(false)
+const previewIsImageDoc = ref(false)
+const previewAssets = ref([])
+const previewText = ref('')
+const previewSrcList = computed(() => previewAssets.value.map((a) => a.url))
+
+async function preview(doc) {
+  previewVisible.value = true
+  previewTitle.value = `${doc.dept}/${doc.path}`
+  previewLoading.value = true
+  previewIsImageDoc.value = IMAGE_DOC_FORMATS.has(doc.format)
+  previewAssets.value = []
+  previewText.value = ''
+  try {
+    // 签名 URL 10 分钟时效：每次打开预览重新拉取（不做前端续签）
+    const [{ data: assets }, { data: view }] = await Promise.all([
+      api.get(`/docs/${doc.id}/assets`),
+      api.get(`/docs/${doc.id}/view`),
+    ])
+    previewAssets.value = Array.isArray(assets) ? assets : []
+    previewText.value = (view && view.content) || ''
+  } finally {
+    previewLoading.value = false
+  }
+}
 
 function onDirSelected(e) {
   const files = Array.from(e.target.files || [])
+  collectFiles(files, (f) => f.webkitRelativePath || f.name)
+  e.target.value = ''  // 允许再次选择同一文件夹
+}
+
+// R2 改动 11：单文件多选上传——path = 文件名（与文件夹上传共用 pendingFiles/uploadBatch 流程）
+function onFileSelected(e) {
+  collectFiles(Array.from(e.target.files || []), (f) => f.name)
+  e.target.value = ''
+}
+
+function collectFiles(files, pathOf) {
   const pending = []
   const skip = []
   for (const f of files) {
     const ext = (f.name.split('.').pop() || '').toLowerCase()
     if (SUPPORTED.has(ext)) {
-      pending.push({ raw: f, path: f.webkitRelativePath || f.name, size: f.size })
+      pending.push({ raw: f, path: pathOf(f), size: f.size })
     } else {
-      skip.push(f.webkitRelativePath || f.name)
+      skip.push(pathOf(f))
     }
   }
   pendingFiles.value = pending
   skipped.value = skip
   results.value = []
-  e.target.value = ''  // 允许再次选择同一文件夹
 }
 
 async function uploadBatch() {
@@ -290,15 +479,26 @@ async function download(row) {
 }
 
 onMounted(load)
+onBeforeUnmount(stopPoll)
 </script>
 
 <style scoped>
 .toolbar { display: flex; gap: 12px; margin-bottom: 14px; }
 .spacer { flex: 1; }
 .doc-node { display: flex; align-items: center; gap: 8px; width: 100%; padding-right: 8px; }
+.doc-thumb { width: 36px; height: 36px; border: 1px solid #e4e7ed; border-radius: 4px; cursor: pointer; flex-shrink: 0; }
 .doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-meta { color: #909399; font-size: 12px; white-space: nowrap; }
 .doc-actions { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .dir-node { color: #606266; font-size: 13px; }
 :deep(.el-tree-node__content) { height: 34px; }
+.preview-loading { padding: 40px; text-align: center; color: #909399; }
+.preview-grid { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+.preview-img { max-width: 100%; max-height: 420px; border: 1px solid #e4e7ed; border-radius: 4px; }
+.thumb-cell { width: 180px; text-align: center; }
+.thumb-img { width: 180px; height: 140px; border: 1px solid #e4e7ed; border-radius: 4px; }
+.thumb-meta { font-size: 12px; color: #909399; margin-top: 4px; }
+.preview-text { margin-top: 16px; }
+.preview-text-head { font-size: 13px; color: #e6a23c; margin-bottom: 8px; }
+.preview-pre { white-space: pre-wrap; background: #f5f7fa; padding: 12px; border-radius: 4px; max-height: 300px; overflow: auto; font-size: 13px; }
 </style>

@@ -122,7 +122,8 @@ def test_t1_image_doc_direct(seeded, fmt, data):
     img = r["images"][0]
     assert img["index"] == 1 and img["page"] == 1
     assert img["format"] == fmt and img["mime"].startswith("image/")
-    assert img["url"] is None
+    # M10 D1：url 为签名访问 URL（10 分钟时效），非 None
+    assert img["url"] and img["url"].startswith("http") and "token=" in img["url"]
     assert _md5(get_storage().get(seeded["tenant_id"],
                                   f"assets/{doc_id}/0001.{fmt}")) == _md5(data)
     rows = _asset_rows(doc_id)

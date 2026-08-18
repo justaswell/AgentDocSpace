@@ -12,8 +12,16 @@ from docspace.config import settings
 from docspace.models import VisionCache
 from docspace.services import _resolve_doc
 
-IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp"}
+IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
 VISION_NOTE = "视觉模型解读，非原文；金额/日期/条款等关键信息请 describe 复核或核对原图"
+
+# M10 D3 固定转述 prompt（VisionCache key 的一部分，勿改格式——改动会使缓存失效）
+TRANSCRIBE_PROMPT = (
+    "你是文档内容转述助手。这是文档《{path}》的图片内容。请输出：\n"
+    "1. 图中全部可见文字（逐行/逐段原样输出）\n"
+    "2. 图像内容结构化描述（对象/场景/图表/数据/表格）\n"
+    "3. 不确定的内容标注「待核实」，禁止编造"
+)
 
 
 def _prompt_hash(prompt: str) -> str:
@@ -153,3 +161,50 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
                             page=page, prompt_hash=prompt_hash, answer=answer))
     session.commit()
     return _parse_json_answer(answer)
+
+
+def transcribe_image(session, doc, image_bytes: bytes, mime: str,
+                     page: int = 1) -> str | None:
+    """图片级 VLM 转述（M10 D3）：固定 prompt（TRANSCRIBE_PROMPT），
+    结果按 (tenant, doc, page, prompt_hash) 复用 VisionCache——重复上传/重建
+    命中缓存，不重复烧 API。
+
+    图片文档固定 page=1（gif/tiff 多帧仅转述首帧、仅登记单资产——多帧
+    支持留后续）；内嵌图 page=图片序号（与 extract_images 资产 index 一致）。
+
+    返回值语义（调用方据此降级）：
+    - 视觉 API 未配置 → None（纯图文档保持 pending / 内嵌图段落标注跳过）
+    - API 调用失败 → 抛异常（调用方标注「转述失败」，不阻断文档）
+    - 成功 → 转述文本（可能命中缓存）
+    缓存写入不在此 commit（由调用方事务统一提交，ingest 原子性）。
+    """
+    if not settings.vision_api_key or not settings.vision_base_url:
+        return None
+    prompt = TRANSCRIBE_PROMPT.format(path=doc.original_name or doc.path)
+    prompt_hash = _prompt_hash(prompt)
+    cached = (session.query(VisionCache)
+              .filter(VisionCache.tenant_id == doc.tenant_id,
+                      VisionCache.document_id == doc.id,
+                      VisionCache.page == page,
+                      VisionCache.prompt_hash == prompt_hash).first())
+    if cached:
+        return cached.answer
+    b64 = base64.b64encode(image_bytes).decode()
+    payload = {
+        "model": settings.vision_model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ],
+        }],
+    }
+    resp = httpx.post(f"{settings.vision_base_url.rstrip('/')}/chat/completions",
+                      headers={"Authorization": f"Bearer {settings.vision_api_key}"},
+                      json=payload, timeout=120)
+    resp.raise_for_status()
+    answer = resp.json()["choices"][0]["message"]["content"]
+    session.add(VisionCache(tenant_id=doc.tenant_id, document_id=doc.id,
+                            page=page, prompt_hash=prompt_hash, answer=answer))
+    return answer

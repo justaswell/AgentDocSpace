@@ -6,16 +6,21 @@ import pytest
 
 from docspace.auth import current_user, resolve_api_key
 from docspace.db import get_engine, init_engine, session_scope
-from docspace.main import app
+from docspace.main import create_app
 from docspace.models import Base, Department
 from docspace.seed import seed_demo
 from docspace.services import ingest_document
 
 
 @asynccontextmanager
-async def _client(app):
+async def _client():
     """httpx ASGITransport 不自动跑 lifespan，MCP streamable-HTTP 依赖 lifespan
-    初始化 task group（真实 uvicorn 会自动执行），测试需手动进入。"""
+    初始化 task group（真实 uvicorn 会自动执行），测试需手动进入。
+    reset + create_app：mcp 1.29 session manager 每实例只能 run() 一次，
+    每个测试模块需重建实例。"""
+    from docspace.mcp_server import reset_session_manager
+    reset_session_manager()
+    app = create_app()
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost:8000") as client:
@@ -40,7 +45,7 @@ async def test_http_gate(seeded):
     tools/list 返回 list/stat/read 三个工具。
     mcp 1.29 的 StreamableHTTPSessionManager 每实例只能 run() 一次，
     与真实 uvicorn 一致（lifespan 只执行一次），故多个断言共用一个 lifespan。"""
-    async with _client(app) as client:
+    async with _client() as client:
         base_headers = {"Accept": "application/json, text/event-stream",
                         "Content-Type": "application/json"}
         # 1) 无 key → 中间件直接 401

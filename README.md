@@ -33,7 +33,7 @@
 | 页面 | 功能 |
 |---|---|
 | 工作台 | 统计卡：文档/部门/用户/存储用量 |
-| 文档 | 树形目录（部门 → 目录 → _wiki → 文档）、模糊搜索、上传（单文件/文件夹批量）、下载源文件、可导出标记 |
+| 文档 | 树形目录（部门 → 目录 → _wiki → 文档）、模糊搜索、上传（单文件/文件夹批量）、下载源文件、可导出标记、批量删除/一键清空部门/手动解析图片（R2） |
 | 用户 | 新建/编辑/删除用户 + 密钥管理（API key 明文只显示一次）、角色三态部门控件 |
 | Q&A | 问答对库与命中统计 |
 | 审计 | MCP 调用与后台操作留痕，按操作筛选 |
@@ -184,25 +184,27 @@ docker compose exec docspace python -m scripts.upgrade
 | M7 llmwiki 知识库集成 | write_doc 写回工具 + 适配版 skill 包 + WIKI 弹窗 + 文档树形/搜索 | ✅ |
 | M8 图片提取与资质归集 | 原图提取（PDF/OOXML/老格式）+ document_assets + 资质清单 | ✅ |
 | M9 用户管理改造 | 角色细分（dept_admin）+ 后台权限收窄 + 用户逻辑删除 | ✅ |
+| M10 多模态通道 | 图片文档上传即 VLM 转述 + 内嵌图段落融合 + 签名 URL 通道 + 图片 MCP 工具 + 后台展示 | ✅ |
+| R3 OCR 文字层 | 上传全自动本地 OCR（RapidOCR 秒级免费）+ VLM 按需深度解析（describe/资质/手动） | ✅ |
 
-**MCP 工具（8）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc`
+**MCP 工具（10）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc` / `get_images` / `collect_qualifications`
 
 ## 待优化项
 
-- 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（图片提取已就绪，`extract_images` 返回 `url` 占位字段，资源访问地址 + 鉴权方案待阶段 B 设计）
+- （多模态回答已随 M10 完成：图片文档可读可问答、内嵌图提取工具化、问答附带图片 URL、后台全量展示；agent 侧渲染不做——要素可触达即可）
 
 ---
 
 ## 六、测试
 
 ```bash
-python -m pytest            # 全量（当前 152 passed；conftest 强制本地存储，无需 MySQL/MinIO）
+python -m pytest            # 全量（当前 208 passed；conftest 强制本地存储，无需 MySQL/MinIO）
 cd web && npm run build     # 前端构建（zip 进 dist）
 ```
 
 ---
 
-## 附录：冒烟验证记录（M1–M9）
+## 附录：冒烟验证记录（M1–M10）
 
 ### M9 用户管理改造冒烟验证记录
 
@@ -215,6 +217,7 @@ cd web && npm run build     # 前端构建（zip 进 dist）
 - **后台全链路收窄（D9）**：dept_admin 的文档列表 / 上传 / 部门下拉 / 用户列表按可见部门过滤（admin、vendor_admin 全量）；前端部门下拉复用后端过滤结果（Docs.vue 零改动）
 - **前端**：Users.vue 角色三态（超管/部门管理员/普通用户）+ 部门控件三态（超管只读全选 / 部门管理员多选必选 / 普通用户单选必选）+ 删除按钮 + 角色/部门名列；**共享区自动对所有用户可见，不作为「所属部门」列入选择**（前后端双校验，指定共享区 → 400）
 - **测试**：`tests/test_user_management.py`（T1–T9，9 用例）+ 存量用例适配（user 创建须带 1 个部门）；`python -m pytest` 全量 141 passed 无回归
+- **M10 补充**：部门与用户拆分为两个独立页面（部门管理 / 用户管理，侧边栏各一项），分页 10/15/20 默认 15（Audit.vue 模式，服务端分页）；`/departments` `/users` 分页参数可选——不传保持全量数组，部门下拉等旧调用不受影响；dept_admin 收窄先于分页切片（不可见用户不计入 total）
 
 ### M8 图片提取与资质归集冒烟验证记录
 
@@ -224,6 +227,40 @@ cd web && npm run build     # 前端构建（zip 进 dist）
 - **边界与限制**：单文档 100 张 / 50MB，超限截断并标注（`truncated: true`）；提取失败不丢原文档（文档状态不变、无脏元数据）；重复提取重建（文档更新后资产自动同步）；扫描件 PDF 无内嵌图 → 空 + note 提示走 describe
 - **资质归集（`services.collect_qualifications`）**：可见部门文档 → 提取图片 → 逐张视觉判断（固定 prompt，复用 VisionCache 缓存，结果标注来源文档供复核——P5 谨慎规则）→ 结构化清单；同名称+机构跨文档合并去重（sources 记录全部来源）；视觉 API 未配置时跳过并 note，不阻断
 - **测试**：`tests/test_extract_images.py`（T1–T8，16 用例：md5 无损/数量/页码/顺序/权限/边界）+ `tests/test_collect_qualifications.py`（T9–T11 + 兜底，5 用例）；`python -m pytest` 全量 131 passed 无回归
+
+### M10 多模态通道冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **环境**：本机 WSL2（sqlite 内存测试 + 本地存储 + 前端构建）
+- **资源访问通道（D1）**：`GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=..&expires=..`——HMAC-SHA256（密钥 `DOCSPACE_ADMIN_SECRET`）签名，10 分钟时效；`AuthMiddleware` 对 `/assets/` 前缀显式放行（token 自带鉴权，无 Bearer 也可访问）；过期/篡改 → 403；不可见部门签发拒绝（`asset_url` 走 `_resolve_doc_by_id` 可见性校验）；对外基础地址 `DOCSPACE_PUBLIC_BASE_URL`（默认本机 8000）
+- **MCP 工具 8→10（D2）**：`get_images(path, refresh)` 返回图片清单（index/page/format/size_bytes/mime/url）；`collect_qualifications` 每条资质附 `images`（签名 URL 列表，agent 可下载原图核对关键信息——P5 复核路径）；审计由 AuditMiddleware 通用 JSON-RPC 自动留痕（action=工具名）
+- **上传即转述（D3/D4/D5/D7/D8）**：图片文档（png/jpg/jpeg/webp/gif/bmp/tiff）上传即 VLM 转述 → 视图 `source_type="vision"`；文档内嵌图（PDF/OOXML/老格式）提取后逐张转述，段落拼入所属页末尾（标注「视觉模型解读非原文 + 图片索引/格式」），同时登记资产（document_assets，一次提取两用）；单图转述失败/视觉未配置 → 段落标注跳过、文档文本仍可读；纯图文档视觉未配置 → 保持 pending（read 提示走 describe）；固定转述 prompt + VisionCache 命中，重复上传/重建不重复烧 API
+- **find_qa 增强（D9）**：每个 match 附带 `images`（引用文档 document_assets → 签名 URL；无资产 → 空列表）——agent 一次调用拿「答案 + 图」
+- **存量补转述（D6）**：`python -m scripts.transcribe_images [--tenant N]` 幂等扫描（pending 图片文档 + 含未转述内嵌图文档），只补未转述（缓存命中），打印进度与失败列表；视觉未配置时全部失败不自动烧 API（用户拍板：存量靠显式命令）
+- **管理后台全量展示（D10）**：`/api/admin/docs/{id}/assets`（JWT + 可见部门过滤 + 签名 URL）+ `/api/admin/docs/{id}/view`（视图文本）；Docs.vue 文档树「预览」——图片文档显示原图 + 转述文本，普通文档显示内嵌图缩略图网格（el-image 点击放大）；Q&A 页问答对行内展示引用文档图片缩略图；`/api/admin/qa` 返回 `doc_ids` + `images`；签名 URL 10 分钟时效，后台预览每次打开重新拉取
+- **测试**：`tests/test_asset_url.py`（T1）+ `tests/test_mcp_images.py`（T2）+ `tests/test_transcribe.py`（T3）+ `tests/test_transcribe_images.py`（T4）+ `tests/test_find_qa_images.py`（T5）+ `tests/test_admin_assets.py`（T6）+ `tests/test_admin_pagination.py`（T7）+ `tests/test_limits.py`（T8 安全带）共 33 新用例；`python -m pytest` 全量 187 passed 无回归；`cd web && npm run build` 通过
+
+### R2 批量操作与用户编辑冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **环境**：本机 WSL2（sqlite 内存测试 + 本地存储 + 前端构建）
+- **上传转述阈值（改动 3 修订）**：`/api/admin/upload` 先本地预数图片总数（图片文档=1、PDF `pdfimages -list`、docx/pptx/xlsx zipfile 数 media、老格式按 1 估算），单次**文件数 ≤10 且图片总数 ≤20** 才自动 VLM 转述；超阈值跳过转述——图片文档保持 pending（可手动解析补）、普通文档文本照常 ready 且内嵌图照常登记资产但不拼转述段落；`count_images_in_doc` 预数失败按 1 估算不阻断上传
+- **用户编辑（改动 10）**：`patch_user` 扩展 `username`/`department_ids`——改名重名 409；部门校验复用 create_user 规则（`_validate_user_departments`：dept_admin 不可指定不可见部门 403、普通用户恰 1 个部门 400、共享区不可指定 400、超管不存储关联），UserDepartment 先删后插；改角色仍仅超管/厂商（dept_admin 前端禁用角色控件）；`delete_department` 新增用户占用检查 409「部门下还有 N 个用户，请先重新指派或删除用户」+ 文档数文案——与编辑功能同批上线（避免「删不掉也移不走」）；Users.vue 操作列「编辑」复用新建弹窗，打开时重拉 `/departments`
+- **文档批量操作（改动 11）**：Docs.vue 单文件多选上传（path=文件名，与文件夹共用流程，零后端改动）；el-tree `show-checkbox` + `check-strictly` + 目录节点 disabled（仅叶子可勾选）→「批量删除（N）」`POST /docs/batch-delete`（越权校验先于删除——任一越权 403 整批拒绝一条不删；单条失败不阻断，返回 deleted/failed）；「清空部门」`POST /departments/{dep_id}/docs/clear`（ElMessageBox 带部门名+文档数强确认，空部门 deleted=0）；删除/清空逐条复用 `_delete_doc_full` 全生命周期（对象存储 + 视图文件 + ReadableView + DocumentAsset + VisionCache）+ 审计留痕
+- **手动解析（改动 11）**：行内「解析」按钮（status=pending 且图片格式或 has_assets）+ 多选「解析图片（N）」→ `POST /docs/transcribe`——可转述判定 `_can_transcribe`（图片文档未 ready / 内嵌图格式有资产且视图无转述段落），无资产文档跳过返回提示；其余置 `processing` 后后台线程逐文档转述（独立 session、单文档失败置 failed 不阻断），复用 `services.transcribe_document`（与 `scripts/transcribe_images` 同一核心）；`Document.status` 新值 processing（String(20) 无枚举约束，免 upgrade）；前端检测 processing 行 3s 轮询、全部非 processing 停止；幂等（VisionCache + 只转未转述，ready 图片文档再提交 → skipped）
+- **测试**：`tests/test_user_edit.py`（T9，9 用例）+ `tests/test_doc_batch.py`（T10，5 用例）+ `tests/test_transcribe_threshold.py`（T11，7 用例）共 21 新用例；`python -m pytest` 全量 208 passed 无回归；`cd web && npm run build` 通过
+
+### R3 OCR 与 VLM 分层冒烟验证记录
+
+- **验证日期**：2026-08-18
+- **依据**：`2026-08-18-ocr-vlm-hybrid-design.md`（D1–D8）+ `2026-08-18-ocr-vlm-hybrid-ticket.md`
+- **RapidOCR 接入（改动 1）**：`src/docspace/ocr.py` 模块级单例（首次加载 ~100MB 模型 1.4s，之后进程内复用）；`ocr_text` 失败抛异常 → 文档 pending + 提示（与视觉未配置同构降级）；`requirements` 加 `rapidocr_onnxruntime`、`deploy/Dockerfile` 加 `libgomp1`（ONNX Runtime 运行库）；真实冒烟：生成文字图 → 识别 `CERT-2026-0001` 准确
+- **上传链路 OCR 化（改动 2，修订 R2 阈值）**：移除 `TRANSCRIBE_MAX_FILES/IMAGES` + `count_images_in_doc`（无其他引用）；图片文档（pipeline image handler）→ 原图 `ocr_text` → `Extraction(source_type="ocr")`；扫描 PDF → 复用 `_extract_pdf_images` 逐页 OCR 按页行范围拼入；内嵌图 → OCR 段落拼入所属页末尾（标注「OCR 提取——非原文，关键信息请核对原图」+ index/format，单图失败标注「OCR 失败，可用 describe 查看原图」不阻断）；**视觉 API 未配置不影响 OCR**；本地秒级免费——标书类大图文档不再逐张烧 VLM
+- **深度解析语义（改动 3/4）**：`POST /docs/transcribe` 保留为手动 VLM 深度解析（processing + 后台线程 + 轮询 + 幂等 + skipped）；`transcribe_document` = OCR 文字层 + VLM 语义层段落并存（深度解析重建视图时两层都写）；Docs.vue 按钮文案「解析」→「深度解析」；`ReadableView.source_type` 新值 `"ocr"`；修复 M10 存量 bug：OOXML 内嵌图页号（media 序号）超出文档页数时段落丢失 → 新页追加在末尾（视图行号架构不变）
+- **存量补 OCR（改动 5）**：`python -m scripts.ocr_images [--tenant N]` 幂等扫描（非 ready 图片文档 + 视图无 OCR 段落的内嵌图文档），本地秒级；`transcribe_images` 保留为深度解析批量（VLM）
+- **测试**：`tests/test_ocr.py`（T12，5 用例）+ `tests/test_deep_parse.py`（T13，3 用例）+ `tests/test_ocr_images_script.py`（T14，2 用例）+ `tests/test_transcribe_threshold.py` 改写（T15：阈值用例移除 → 上传即 OCR + 深度解析）；存量 T3/T4/T6/T9 等适配 OCR 语义（conftest 默认 mock OCR 不可用——CI 无 libgomp/模型，需要 OCR 的用例显式 mock）；`python -m pytest` 全量 214 passed 无回归；`cd web && npm run build` 通过
+- **服务端上下文安全带（改动 9）**：read 单次硬上限 1000 行（显式大 limit 同样截断；超限返回 truncated/note/total_lines/next_offset，续读免心算）；search 命中硬上限 50 条（超限按路径排序保留前 50 + total + note）；返回体积兜底 `max_return_bytes=512KB`（mcp_server 返回前统一检查，递归截断最大字段）；`DOCSPACE_MAX_READ_LINES / MAX_SEARCH_RESULTS / MAX_RETURN_BYTES` 可配；list 不限制（单层目录天然安全）
+- **坑位实录**：mcp 1.29 `StreamableHTTPSessionManager` 每实例只能 run() 一次且是 FastMCP 实例级缓存 → `main.py` 改为 `create_app()` 工厂 + `mcp_server.reset_session_manager()` 测试辅助，多测试模块各自进 lifespan；conftest 强制清空视觉配置（本机 .env 有真实 key，测试必须可复现，需视觉的用例自行 mock）；`scripts/transcribe_images` 新增 `--doc <id>` 按文档过滤，且存量文档（无资产）也纳入处理（不看 document_assets，按「视图无转述段落」判断）
 
 ### M7 llmwiki 知识库集成冒烟验证记录
 

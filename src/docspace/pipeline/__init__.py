@@ -19,41 +19,50 @@ class Extraction:
     note: str | None = None
 
 
-def extract(fmt: str, data: bytes) -> Extraction | None:
-    """按格式分发解析；返回 None 表示格式不受支持或解析失败（文档保持 pending）。"""
+def extract(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
+    """按格式分发解析；返回 None 表示格式不受支持或解析失败（文档保持 pending）。
+
+    transcribe 仅图片格式使用（M10 D3）：由 services 注入带 session 的 VLM
+    转述回调 (data, mime) -> str | None；其余格式忽略该参数。
+    """
     handler = _HANDLERS.get(fmt)
     if handler is None:
         return None
     try:
-        return handler(fmt, data)
+        return handler(fmt, data, transcribe)
     except Exception:
         # 解析失败不丢原文件：由 ingest 保持 pending/failed，异常不外抛
         return None
 
 
-def _pdf(fmt: str, data: bytes) -> Extraction:
+def _pdf(fmt: str, data: bytes, transcribe=None) -> Extraction:
     from docspace.pipeline import pdf
     return pdf.extract(data)
 
 
-def _word(fmt: str, data: bytes) -> Extraction:
+def _word(fmt: str, data: bytes, transcribe=None) -> Extraction:
     from docspace.pipeline import word
     return word.extract(data)
 
 
-def _ppt(fmt: str, data: bytes) -> Extraction:
+def _ppt(fmt: str, data: bytes, transcribe=None) -> Extraction:
     from docspace.pipeline import ppt
     return ppt.extract(data)
 
 
-def _excel(fmt: str, data: bytes) -> Extraction:
+def _excel(fmt: str, data: bytes, transcribe=None) -> Extraction:
     from docspace.pipeline import excel
     return excel.extract(data)
 
 
-def _libreoffice(fmt: str, data: bytes) -> Extraction:
+def _libreoffice(fmt: str, data: bytes, transcribe=None) -> Extraction:
     from docspace.pipeline import libreoffice
     return libreoffice.extract(data, fmt)
+
+
+def _image(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
+    from docspace.pipeline import image
+    return image.extract(fmt, data, transcribe)
 
 
 _HANDLERS = {
@@ -64,4 +73,7 @@ _HANDLERS = {
     "doc": _libreoffice,
     "ppt": _libreoffice,
     "xls": _libreoffice,
+    # M10 D3 图片文档：VLM 转述（transcribe 回调由 services 注入）
+    "png": _image, "jpg": _image, "jpeg": _image,
+    "webp": _image, "gif": _image, "bmp": _image, "tiff": _image,
 }

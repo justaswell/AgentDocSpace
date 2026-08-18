@@ -56,7 +56,15 @@ def record_qa(session: Session, user: UserContext, question: str, doc_ids: list[
 
 def find_qa(session: Session, user: UserContext, question: str,
             threshold: float = 0.3) -> dict:
-    """问答对库词法匹配：只命中引用的文档全部可见的问答对；命中计数 +1。"""
+    """问答对库词法匹配：只命中引用的文档全部可见的问答对；命中计数 +1。
+
+    M10 D9：每个 match 附带 images——命中问答对引用的文档（已过可见性校验）
+    查 document_assets 签发短时效访问 URL；无资产 → 空列表。agent 一次调用
+    拿「答案 + 图」，展示由 agent skill 完善（管理后台另走 /api/admin/docs/{id}/assets）。
+    """
+    from docspace.models import DocumentAsset
+    from docspace.services import sign_asset_url
+
     visible = _visible_doc_ids(session, user)
     pairs = session.query(QaPair).filter(QaPair.tenant_id == user.tenant_id).all()
     matches = []
@@ -72,6 +80,9 @@ def find_qa(session: Session, user: UserContext, question: str,
         score = _overlap(question, p.question)
         if score >= threshold:
             p.hit_count += 1
+            assets = (session.query(DocumentAsset)
+                      .filter(DocumentAsset.document_id.in_(doc_ids))
+                      .order_by(DocumentAsset.document_id, DocumentAsset.index).all())
             matches.append({
                 "question": p.question,
                 "answer_summary": p.answer_summary,
@@ -79,6 +90,7 @@ def find_qa(session: Session, user: UserContext, question: str,
                 "snippet": p.snippet,
                 "hit_count": p.hit_count,
                 "score": round(score, 3),
+                "images": [sign_asset_url(a) for a in assets],
             })
     session.commit()
     matches.sort(key=lambda m: -m["score"])

@@ -129,6 +129,6 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 
 ## 7. 范围外（本期不做）
 
-- OCR（PaddleOCR）——VLM 转述替代，永不引入
+- ~~OCR（PaddleOCR）——VLM 转述替代，永不引入~~ → **R3 修订（2026-08-18）**：引入 RapidOCR（轻量 OCR，ONNX Runtime，与 VLM 分层——OCR 管文字层（上传全自动、本地秒级免费）、VLM 管语义层（describe/资质判断/手动深度解析按需）；PaddleOCR 本体不引入（镜像体积），详见 `2026-08-18-ocr-vlm-hybrid-design.md`
 - 视频提取 / 音频转述（URL 通道仅覆盖图片资源）
 - 图片直传 agent 文件系统——**已被 ① URL 通道覆盖**：agent GET 签名 URL → HTTP 下载到本地（curl 等）即可，服务端无「直传 agent」通道概念

@@ -11,6 +11,16 @@
       <el-table :data="rows" stripe empty-text="还没有问答对，agent 回答后会在此沉淀">
         <el-table-column prop="question" label="问题" min-width="260" />
         <el-table-column prop="answer_summary" label="回答摘要" min-width="220" show-overflow-tooltip />
+        <el-table-column label="引用图片" min-width="160">
+          <template #default="{ row }">
+            <div v-if="row.images && row.images.length" class="qa-imgs">
+              <el-image v-for="(u, i) in row.images" :key="i" :src="u"
+                        :preview-src-list="row.images" :initial-index="i"
+                        fit="cover" class="qa-thumb" />
+            </div>
+            <span v-else class="qa-none">—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="hit_count" label="命中次数" width="100" />
         <el-table-column prop="created_at" label="创建时间" width="170" />
       </el-table>
@@ -44,4 +54,7 @@ onMounted(load)
 .toolbar { display: flex; align-items: center; margin-bottom: 14px; }
 .spacer { flex: 1; }
 .count { color: #909399; font-size: 13px; }
+.qa-imgs { display: flex; gap: 6px; flex-wrap: wrap; }
+.qa-thumb { width: 56px; height: 56px; border: 1px solid #e4e7ed; border-radius: 4px; cursor: pointer; }
+.qa-none { color: #c0c4cc; }
 </style>

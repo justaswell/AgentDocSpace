@@ -11,9 +11,11 @@ FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 
-# 系统依赖：rg（搜索）、poppler-utils（PDF 渲染）、LibreOffice（老格式）、nginx（静态+反代）
+# 系统依赖：rg（搜索）、poppler-utils（PDF 渲染）、LibreOffice（老格式）、
+# libgomp（ONNX Runtime 运行库，RapidOCR 需要）、nginx（静态+反代）
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ripgrep poppler-utils libreoffice-writer libreoffice-calc libreoffice-impress nginx \
+        libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./

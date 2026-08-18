@@ -93,4 +93,13 @@ def search_docs(session: Session, user: UserContext, query: str, regex: bool = F
             "text": text,
             "context": ctx_lines,
         })
+    # 改动 9 安全带：命中硬上限（超限按路径排序保留前 N 条 + total + note）
+    total = len(matches)
+    if total > settings.max_search_results:
+        matches.sort(key=lambda m: m["path"])
+        matches = matches[:settings.max_search_results]
+        return {"query": query, "regex": regex, "matches": matches,
+                "total": total,
+                "note": f"命中过多（共 {total} 条），已返回前 {settings.max_search_results} 条，"
+                        "请缩小关键词或加 dept/path 限定"}
     return {"query": query, "regex": regex, "matches": matches}

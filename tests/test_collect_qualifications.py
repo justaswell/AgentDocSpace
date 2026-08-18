@@ -141,13 +141,15 @@ def test_t9_qualification_detected(seeded, monkeypatch):
     assert q["document"] == "技术部/资质证书.docx"  # 来源标注，供复核（P5 谨慎规则）
     assert q["asset_index"] == 1
     assert q["sources"] == ["技术部/资质证书.docx"]
+    assert q["images"] and q["images"][0].startswith("http")  # M10：资质附带签名 URL
+    # R3：上传走本地 OCR（不烧 VLM），归集判断消耗 1 次 VLM
     assert calls["n"] == 1
     # 二次归集：VisionCache 命中，不再调用视觉 API
     with session_scope() as session:
         r2 = collect_qualifications(session, resolve_api_key(seeded["tech_key"]),
                                     department="技术部")
     assert len(r2["qualifications"]) == 1
-    assert calls["n"] == 1
+    assert calls["n"] == 1  # 二次归集：VisionCache 命中，不再调用视觉 API
 
 
 # ---- T10 非资质过滤 ----
@@ -167,7 +169,8 @@ def test_t11_merge_across_docs(seeded, monkeypatch):
            "org": "中国质量认证中心", "valid_until": "2027-12-31"}
     license_ = {"is_qualification": True, "name": "安全生产许可证",
                 "org": "省应急管理厅", "valid_until": ""}
-    _mock_vision(monkeypatch, [iso, iso, license_])
+    # M10 D3：3 次上传转述各消耗 1 次调用，故队列给 6 项（转述 3 + 归集判断 3）
+    _mock_vision(monkeypatch, [iso, iso, license_, iso, iso, license_])
     _upload(seeded, "标书A.docx", _docx_with_one_image(_cert_png()))
     _upload(seeded, "标书B.docx", _docx_with_one_image(_cert_png("CERTIFICATE", "ISO")))
     _upload(seeded, "资质目录.docx", _docx_with_one_image(_cert_png("LICENSE", "SAFETY")))

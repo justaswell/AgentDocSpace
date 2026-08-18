@@ -27,7 +27,7 @@
 
 - **Claude Code**：`claude mcp add docspace --transport http http://<地址>:8080/mcp`（或写入 `.mcp.json`）
 - **其他支持 MCP 的 agent**：按其配置格式填入上述 JSON
-- 添加后应能看到 7 个工具：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa`
+- 添加后应能看到 10 个工具：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc` / `get_images` / `collect_qualifications`
 
 ## 3. 加载使用指令
 

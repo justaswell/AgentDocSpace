@@ -13,7 +13,7 @@
 | 3 | 多模态回答：问答中展示图片 | ❌ url 返回 None | ✅ URL 访问通道 |
 | 4 | 写作 skill 插资质图：agent 获取资质图片 | ⚠️ 清单已归集，agent 拿不到图 | ✅ URL 通道 + 工具化 |
 
-用户拍板：**①②③④ 全做**（含前端展示）；图片文档**上传时即转述**（不惰性）。
+用户拍板：**①②③ 全做**；④ 前端渲染**不做**——服务端只保证图片可触达，渲染/展示由本地 agent（及其 skill）完成（2026-08-18 职责澄清）；图片文档**上传时即转述**（不惰性）。
 
 ## 2. 决策记录
 
@@ -27,6 +27,8 @@
 | D6 | 存量待转述（pending 图片文档 + 含未转述内嵌图文档）：`scripts/transcribe_images` 手动批量补转述（幂等，只补未转述） | 用户选上传即转述，存量不自动烧 API，提供显式命令 |
 | D7 | 内嵌图转述段落**插入所属页末尾**（ReadableView 页行范围内），标注「视觉模型解读非原文 + 图片索引/格式」 | read(page) 页语义完整（页文本 + 该页图转述）；转述在 ingest 组装时拼入，**不后补改行号**（视图行号架构不动）；search 扫视图文件天然覆盖图内文字 |
 | D8 | 单张图转述失败/视觉未配置 → 该图段落标注跳过（提示可用 describe/get_images 看原图），**不阻断上传**；纯图文档（png/jpg 单图）视觉未配置 → 保持 pending | 对齐「解析失败不丢原文件」；文档有文本则文本可读，不应整文档降级 |
+| D9 | `find_qa` 返回附带引用文档的图片 URL 列表 | 问答展示图片的接口兼容（agent 一次调用拿「答案 + 图」，展示由 agent skill 完善）；改动极小（查 document_assets + 签发 URL） |
+| D10 | 后台前端**不做**图片渲染（文档页预览 / Q&A 页图片）；不开发 `/api/admin/docs/{id}/assets` | 用户职责澄清（2026-08-18）：前端渲染是本地 agent 的工作，服务端只保证图片可触达 |
 
 ## 3. 技术设计
 
@@ -50,6 +52,8 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 
 - 走 services 层权限校验（`_resolve_doc` / `_visible_departments`），越权抛 PermissionError
 - 审计由 AuditMiddleware 通用 JSON-RPC 记录（action=tools/call，自动留痕）
+
+**find_qa 增强（D9）**：`find_qa` 返回的每个 match 附加 `images: [url...]`——命中问答对引用的文档（doc_ids，已过可见性校验）查 document_assets → 签发 URL 列表；无资产 → 空列表。接口兼容「问答展示图片」：agent 一次调用拿答案 + 图，展示由 skill 完善。
 
 ### 3.3 上传即 VLM 转述（D3/D4/D5/D7/D8）——图片文档 + 内嵌图全量
 
@@ -86,13 +90,12 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 
 `scripts/transcribe_images`（幂等）：扫描租户内 **pending 图片格式文档 + 含未转述内嵌图的文档**（document_assets 有记录但视图无转述段落）→ 逐文档转述（走同一链路 + 缓存）→ 重写视图文件 → 只处理未转述的；打印进度与失败列表。
 
-### 3.5 前端展示（用户拍板 ④ 全做）
+### 3.5 职责边界：服务端只保证图片可触达（D10）
 
-- **后台 API**：`GET /api/admin/docs/{id}/assets`（JWT + 可见部门过滤）→ 资产清单含 `asset_url` 签发的 URL
-- **文档管理页**：
-  - 图片格式文档（png/jpg）选中 → 右侧预览面板直接 `<img :src="url">` 展示原图 + 转述文本视图
-  - 普通文档 → 预览面板展示内嵌图列表（缩略图网格，点击放大）
-- **Q&A 页**：问答对行内展示引用的文档图片（doc_ids → assets → 缩略图）
+用户职责澄清（2026-08-18）：**前端图片渲染不是 docspace 的工作**——后台前端不做图片预览、不做 Q&A 页图片渲染（不开发 `/api/admin/docs/{id}/assets`）；展示由本地 agent（及其 skill）完成。服务端职责 = 图片可触达：
+
+- URL 通道（3.1）+ MCP 工具返回 URL（3.2）+ `find_qa` 附带 URL（D9）
+- agent 侧拿到 URL 自行 HTTP 下载/展示（curl / skill 完善）
 
 ## 4. 测试计划
 
@@ -102,7 +105,7 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 | T2 工具 | 5 | get_images 清单含可用 url（GET 200）；collect_qualifications 含图片 url；越权 PermissionError；refresh 重建；审计留痕 |
 | T3 转述 | 8 | 上传 png → read 返回转述文本（mock VLM）；source_type=vision + 标注；VisionCache 命中不重复调用；视觉未配置 → pending 降级；search 命中转述文本；**PDF 内嵌图 → read(该页) 含图转述段落 + search 命中图内文字（mock 返回证书编号）；单图转述失败 → 段落标注跳过且文档仍 ready；内嵌图文档视觉未配置 → 段落跳过但文本可读** |
 | T4 存量 | 2 | transcribe_images 幂等（只补未转述）；失败列表打印 |
-| T5 后台 | 3 | /api/admin/docs/{id}/assets 权限（越权 403）；前端构建通过；Q&A 页图片渲染 |
+| T5 find_qa 增强 | 3 | 命中问答对（引用文档含资产）→ match 附带图片 url（GET 200）；引用文档无资产 → 空列表；越权（不可见文档的问答对不命中，沿用既有） |
 | 回归 | 全量 | `python -m pytest`（当前 152 passed 无回归） |
 
 ## 5. 安全与边界
@@ -117,7 +120,7 @@ GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
 - `/assets/` 必须在 AuthMiddleware 显式放行（否则被 MCP Bearer 校验拦截）；放行面只限 `/assets/` 前缀
 - ReadableView.source_type 若存在枚举校验需 `scripts/upgrade` 放宽（新值 `vision`）
 - 上传链路 ingest 内同步调 VLM：增加单图上传耗时（网络往返，可接受）；失败不阻断（try/except 包裹）
-- 前端预览面板 `asset_url` 过期（10 分钟）：页面刷新时重新拉列表拿新 URL，不做前端续签
+- `asset_url` 过期（10 分钟）：agent 侧 URL 过期后重新调用工具（get_images / collect_qualifications / find_qa）拿新 URL，接口幂等不额外开销
 
 ## 7. 范围外（本期不做）
 

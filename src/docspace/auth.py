@@ -39,6 +39,12 @@ def resolve_api_key(api_key: str) -> UserContext | None:
             shared = [d.id for d in session.query(Department).filter(
                 Department.tenant_id == user.tenant_id, Department.is_shared.is_(True))]
             dept_ids = sorted(set(dept_ids) | set(shared))
+            if user.role == "dept_admin":
+                qd = (session.query(Department).filter(
+                    Department.tenant_id == user.tenant_id,
+                    Department.is_qualification.is_(True)).first())
+                if qd is not None:
+                    dept_ids.append(qd.id)
         return UserContext(
             user_id=user.id,
             tenant_id=user.tenant_id,

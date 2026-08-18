@@ -147,6 +147,12 @@ def _visible_dept_ids(session, payload: dict) -> set[int] | None:
                 .filter(UserDepartment.user_id == payload.get("user_id")).all()}
     shared = {d.id for d in session.query(Department)
               .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True)).all()}
+    if role == "dept_admin":
+        qd = (session.query(Department).filter(
+            Department.tenant_id == tenant_id,
+            Department.is_qualification.is_(True)).first())
+        if qd is not None:
+            dept_ids.add(qd.id)
     return dept_ids | shared
 
 

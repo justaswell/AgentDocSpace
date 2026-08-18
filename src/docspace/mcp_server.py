@@ -190,29 +190,21 @@ def get_images(path: str, refresh: bool = False) -> dict:
         return services.list_images(session, user, path)  # 只读已登记资产
 
 
-@mcp.tool(name="collect_qualifications", description="资质归集：可见部门文档提取图片并逐张视觉判断 → 结构化资质清单；每条资质附来源文档路径与图片访问 URL（10 分钟时效）；refresh=true 重建资产后重新归集")
+@mcp.tool(name="collect_qualifications",
+          description="资质归集：从资质库读取已归集资质清单（含分类/领域/有效期，可按类别/领域过滤；每条附来源文档路径与图片访问 URL（10 分钟时效）；refresh=true 重新归集后返回；无资质库权限返回空清单+note")
 @_bounded_result
 def collect_qualifications(department: str | None = None, path: str | None = None,
+                           category: str | None = None, domain: str | None = None,
                            refresh: bool = False) -> dict:
+    from docspace.qualifications import (list_qualifications as services_list_qualifications,
+                                         refresh_qualifications as services_refresh_qualifications)
+
     user = _user()
     with session_scope() as session:
         if refresh:
-            from docspace.models import Document
-            from docspace.services import _visible_departments, extract_images
-
-            depts = _visible_departments(session, user)
-            if department is not None:
-                depts = [d for d in depts if d.name == department]
-                if not depts:
-                    raise PermissionError(f"无权访问该目录: {department}")
-            for d in depts:
-                q = session.query(Document).filter(Document.department_id == d.id)
-                if path is not None:
-                    q = q.filter(Document.path == path)
-                for doc in q.all():
-                    if doc.format in services._QUALIFICATION_FORMATS:
-                        extract_images(session, user, f"{d.name}/{doc.path}")
-        return services.collect_qualifications(session, user, department, path)
+            return services_refresh_qualifications(session, user, department, path)
+        return services_list_qualifications(session, user, category, domain,
+                                            department, path)
 
 
 def _audit_write_doc(user: UserContext, path: str, doc_id: int | None,

@@ -279,3 +279,89 @@ def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
         doc.size_bytes = len(content.encode("utf-8"))
         _write_view(session, doc, [(1, content)], "native_text", 1.0)
         doc.status = "ready"
+
+
+def _qualification_access(session: Session, user) -> tuple[Department | None, bool]:
+    """资质库部门 + 当前用户是否有权限（admin/vendor 全量；dept_admin 已并入；user 按分配）。"""
+    dept = (session.query(Department).filter(
+        Department.tenant_id == user.tenant_id,
+        Department.is_qualification.is_(True)).first())
+    if dept is None:
+        return None, False
+    if user.role in ("vendor", "admin", "dept_admin"):
+        return dept, True
+    return dept, bool(user.allowed_department_ids and dept.id in user.allowed_department_ids)
+
+
+def list_qualifications(session: Session, user, category: str | None = None,
+                        domain: str | None = None, department: str | None = None,
+                        path: str | None = None) -> dict:
+    """读库：资质库 active 记录（可按类别/领域/来源部门/文档路径过滤）。
+    无权限 → 空清单 + note（温和降级）。"""
+    from docspace.models import Document as _Doc
+    from docspace.services import sign_asset_url
+
+    dept, ok = _qualification_access(session, user)
+    if not ok:
+        return {"qualifications": [], "note": "无资质库访问权限"}
+    q = (session.query(Qualification).filter(
+        Qualification.tenant_id == user.tenant_id,
+        Qualification.department_id == dept.id,
+        Qualification.status == "active"))
+    if category:
+        q = q.filter(Qualification.category == category)
+    if domain:
+        q = q.filter(Qualification.domain == domain)
+    rows = q.order_by(Qualification.id).all()
+    # 来源文档信息 + 图片 URL
+    doc_ids = {r.document_id for r in rows}
+    docs = {d.id: d for d in session.query(_Doc).filter(_Doc.id.in_(doc_ids or [0])).all()}
+    dept_name = {d.id: d.name for d in session.query(Department).all()}
+    from docspace.models import DocumentAsset
+    assets = {a.index: a for a in session.query(DocumentAsset).filter(
+        DocumentAsset.document_id.in_(doc_ids or [0])).all()}
+    quals = []
+    for r in rows:
+        d = docs.get(r.document_id)
+        if d is None:
+            continue
+        if department is not None and dept_name.get(d.department_id) != department:
+            continue
+        if path is not None and d.path != path:
+            continue
+        src = f"{dept_name.get(d.department_id, '?')}/{d.path}"
+        asset = assets.get(r.asset_index) if r.asset_index else None
+        image = sign_asset_url(asset) if asset is not None else None
+        quals.append({
+            "name": r.name, "category": r.category, "domain": r.domain,
+            "org": r.org, "valid_until": (r.valid_until.isoformat()
+                                          if r.valid_until else None),
+            "document": src, "asset_index": r.asset_index,
+            "source_type": r.source_type, "source": src,
+            "images": [image] if image else [],
+        })
+    return {"qualifications": quals, "note": None}
+
+
+def refresh_qualifications(session: Session, user, department: str | None = None,
+                           path: str | None = None) -> dict:
+    """refresh=true：对可见部门（排除资质库）文档重跑归集同步，再返回清单。"""
+    from docspace.services import _visible_departments
+
+    depts = [d for d in _visible_departments(session, user) if not d.is_qualification]
+    if department is not None:
+        depts = [d for d in depts if d.name == department]
+    count = 0
+    for d in depts:
+        q = session.query(Document).filter(
+            Document.tenant_id == user.tenant_id, Document.department_id == d.id,
+            Document.status == "ready")
+        if path is not None:
+            q = q.filter(Document.path == path)
+        for doc in q.all():
+            sync_qualifications(session, doc)
+            count += 1
+    session.commit()
+    refresh_wiki_category_pages(session, user.tenant_id)
+    session.commit()
+    return list_qualifications(session, user, department=department, path=path)

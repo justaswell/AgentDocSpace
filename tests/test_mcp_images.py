@@ -168,21 +168,29 @@ async def test_t2_get_images_forbidden(seeded):
 
 
 async def test_t2_collect_qualifications_with_url(seeded):
-    """collect_qualifications 每条资质附来源图片 url（fixture 已 mock VLM）。
+    """collect_qualifications 读库：上传后归集同步（直接调 sync）→ 读库返回带 category/url 条目。
 
-    fixture 上传时转述消耗 1 次调用；归集判断时 VisionCache（transcribe prompt
-    hash）不命中（judge 用 QUALIFICATION_PROMPT），再调 1 次 → 队列重复末项。
+    fixture 已 mock VLM（httpx.post 返回旧 dict 格式，_parse_json_array 容错包一层）。
     """
-    ctx = resolve_api_key(seeded["tech_key"])
+    from docspace.models import Document
+    from docspace.qualifications import sync_qualifications
+
+    with session_scope() as session:
+        tech = session.query(Department).filter(Department.name == "技术部").first()
+        doc = session.query(Document).filter(
+            Document.department_id == tech.id, Document.path == "证书.png").first()
+        sync_qualifications(session, doc)
+        session.commit()
+    ctx = resolve_api_key(seeded["admin_key"])
     token = current_user.set(ctx)
     try:
         async with create_connected_server_and_client_session(mcp._mcp_server) as s:
-            r = await _call(s, "collect_qualifications",
-                            {"department": "技术部"})
+            r = await _call(s, "collect_qualifications", {})
             data = _result_text(r)
             assert len(data["qualifications"]) == 1
             q = data["qualifications"][0]
             assert q["name"] == "ISO9001 认证"
+            assert q["category"] in ("营业执照", "许可证", "认证证书", "其他")
             assert q["images"] and q["images"][0].startswith("http")
             assert "/assets/" in q["images"][0]
     finally:

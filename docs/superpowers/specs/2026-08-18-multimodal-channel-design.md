@@ -1,0 +1,109 @@
+# 多模态通道与图片 VLM 化方案（图片全链路打通）
+
+> 日期：2026-08-18 ｜ 状态：待评审 ｜ 开发执行：待定
+> 前置：M8 已交付图片提取（`extract_images`）与资质归集（`collect_qualifications`），图片字节在对象存储 `assets/{doc_id}/{index}.{ext}`，`url` 字段返回 None 预留
+> 目标：打通 4 条图片需求（图片文档可读可问答 / 内嵌图提取 / 问答展示图片 / 写作插资质图）的全部缺口
+
+## 1. 需求图景（2026-08-17 起累计）
+
+| # | 需求 | 现状 | 本期 |
+|---|---|---|---|
+| 1 | 图片格式文档（png/jpg）上传后可读可问答 | pending，只提示走 describe | ✅ 上传即 VLM 转述 |
+| 2 | 文档内嵌图片提取（证书/执照/图表） | ✅ M8 已完成（服务层） | ✅ 暴露为 MCP 工具 |
+| 3 | 多模态回答：问答中展示图片 | ❌ url 返回 None | ✅ URL 访问通道 |
+| 4 | 写作 skill 插资质图：agent 获取资质图片 | ⚠️ 清单已归集，agent 拿不到图 | ✅ URL 通道 + 工具化 |
+
+用户拍板：**①②③④ 全做**（含前端展示）；图片文档**上传时即转述**（不惰性）。
+
+## 2. 决策记录
+
+| # | 决策 | 理由 |
+|---|---|---|
+| D1 | 资源访问通道 = 后端签名 URL（HMAC token）端点，非 MinIO 直连/presigned | MinIO 不对外；浏览器 `<img>` 无法带 header，URL token 是唯一通用形态；presigned 依赖 MinIO 公网可达且租户桶隔离不可控 |
+| D2 | 新增 2 个 MCP 工具：`get_images` / `collect_qualifications`（8 → 10） | M8 能力纯服务层，agent 不可达；薄封装 + 审计 |
+| D3 | 图片文档上传时即 VLM 转述（固定转述 prompt + VisionCache） | 用户拍板；read 永远有内容，search 可搜；固定 prompt 缓存命中避免重复烧钱 |
+| D4 | 转述文本来源标注新值 `source_type="vision"` | 诚实来源（P5）：视觉模型解读非原文，与 native_text/extracted 区分 |
+| D5 | 转述失败/视觉未配置 → 文档保持 pending，不阻断上传 | 对齐「解析失败不丢原文件」既有原则 |
+| D6 | 存量 pending 图片文档：`scripts/transcribe_images` 手动批量补转述 | 用户选上传即转述，存量不自动烧 API，提供显式命令 |
+
+## 3. 技术设计
+
+### 3.1 资源访问通道（D1）
+
+```
+GET /assets/{tenant_id}/{doc_id}/{index}.{ext}?token=<HMAC 签名>
+```
+
+- **签发**（`services.asset_url(session, user, doc_id, index)`）：`_resolve_doc` 校验可见性 + 资产存在 → `token = HMAC-SHA256(admin_secret, f"{path}:{expiry_ts}")`，有效期 **10 分钟**，URL 参数携带
+- **校验**（`services.verify_asset_token`）：token 时效 → 路径匹配 → 资源存在 → 从对象存储读字节返回（Content-Type 按 mime）
+- **挂载**：主应用根路由 `app.get("/assets/...")`；**AuthMiddleware 对 `/assets/` 显式放行**（token 自带鉴权，不走 MCP Bearer 也不走后台 JWT）
+- 现有 `extract_images` / `collect_qualifications` 返回的 `url` 字段改为 `asset_url(...)` 签发的完整 URL
+
+### 3.2 MCP 工具化（D2）
+
+| 工具 | 参数 | 返回 | 备注 |
+|---|---|---|---|
+| `get_images` | `path`, `refresh=false` | `{"path", "images": [{index, page, format, size_bytes, mime, url}]}` | 薄封装 `extract_images`；`refresh=true` 重建（对齐既有重建语义）；URL 已按调用者可见性签发 |
+| `collect_qualifications` | `refresh=false` | `{"qualifications": [{name, institution, categories, summary, sources, images: [url...]}]}` | 薄封装 `collect_qualifications`；每条资质附来源文档路径（P5 复核）+ 图片 URL 列表 |
+
+- 走 services 层权限校验（`_resolve_doc` / `_visible_departments`），越权抛 PermissionError
+- 审计由 AuditMiddleware 通用 JSON-RPC 记录（action=tools/call，自动留痕）
+
+### 3.3 上传即 VLM 转述（D3/D4/D5）
+
+- **pipeline 新增 image handler**（`IMAGE_FORMATS`：png/jpg/jpeg/webp/gif/bmp/tiff）：原文件字节 → 调 VLM → `Extraction`（文本 = 转述内容）→ 写视图文件 + ReadableView（`source_type="vision"`，confidence 低值）
+- **转述 prompt**（固定常量，VisionCache key 的一部分）：
+
+```
+你是文档内容转述助手。这是文档《{path}》的图片内容。请输出：
+1. 图中全部可见文字（逐行/逐段原样输出）
+2. 图像内容结构化描述（对象/场景/图表/数据/表格）
+3. 不确定的内容标注「待核实」，禁止编造
+```
+
+- **链路**：复用 `vision.py` API 调用骨架（httpx + OpenAI 兼容端点 + 配置降级）新增 `vision.transcribe_image(doc, data, mime)`；缓存用既有 VisionCache（租户/文档/页/prompt hash，图片文档固定 page=1）
+- **降级**：视觉未配置 / API 失败 / 图超限 → 文档保持 pending（read 提示走 describe），原文件保留，上传不中断
+- **大图**：沿用 describe 直传逻辑（当前无压缩层），API 拒绝 → 降级 pending + 提示；不新增 Pillow 依赖
+
+### 3.4 存量补转述（D6）
+
+`scripts/transcribe_images`（幂等）：扫描租户内 pending 图片格式文档 → 逐张转述（走同一链路 + 缓存）→ 只处理未转述的（视图不存在 / source_type != vision）；打印进度与失败列表。
+
+### 3.5 前端展示（用户拍板 ④ 全做）
+
+- **后台 API**：`GET /api/admin/docs/{id}/assets`（JWT + 可见部门过滤）→ 资产清单含 `asset_url` 签发的 URL
+- **文档管理页**：
+  - 图片格式文档（png/jpg）选中 → 右侧预览面板直接 `<img :src="url">` 展示原图 + 转述文本视图
+  - 普通文档 → 预览面板展示内嵌图列表（缩略图网格，点击放大）
+- **Q&A 页**：问答对行内展示引用的文档图片（doc_ids → assets → 缩略图）
+
+## 4. 测试计划
+
+| 组 | 用例 | 覆盖 |
+|---|---|---|
+| T1 通道 | 4 | token 签发/访问 200；过期 403；篡改 403；不可见部门签发拒绝 |
+| T2 工具 | 5 | get_images 清单含可用 url（GET 200）；collect_qualifications 含图片 url；越权 PermissionError；refresh 重建；审计留痕 |
+| T3 转述 | 5 | 上传 png → read 返回转述文本（mock VLM）；source_type=vision + 标注；VisionCache 命中不重复调用；视觉未配置 → pending 降级；search 命中转述文本 |
+| T4 存量 | 2 | transcribe_images 幂等（只补未转述）；失败列表打印 |
+| T5 后台 | 3 | /api/admin/docs/{id}/assets 权限（越权 403）；前端构建通过；Q&A 页图片渲染 |
+| 回归 | 全量 | `python -m pytest`（当前 152 passed 无回归） |
+
+## 5. 安全与边界
+
+- URL token 短时效（10 分钟）+ HMAC（密钥 = `DOCSPACE_ADMIN_SECRET`，生产必改）；不暴露 MinIO 裸地址
+- 转述文本属「模型解读」非原文：P5 标注 + 关键信息（金额/日期/条款/编号）回读原图核对——图片 URL 通道同时为「人工/agent 核对原图」提供路径
+- 成本：每张图片文档上传 = 1 次 VLM 调用；VisionCache 命中避免重复；存量靠显式命令，不自动批量
+- 文档内嵌图（PDF/docx 提取）**不做** VLM 转述——只提供 URL 展示（图片问答对它们走 describe，维持现状）
+
+## 6. 坑位记录（预计，实施时验证）
+
+- `/assets/` 必须在 AuthMiddleware 显式放行（否则被 MCP Bearer 校验拦截）；放行面只限 `/assets/` 前缀
+- ReadableView.source_type 若存在枚举校验需 `scripts/upgrade` 放宽（新值 `vision`）
+- 上传链路 ingest 内同步调 VLM：增加单图上传耗时（网络往返，可接受）；失败不阻断（try/except 包裹）
+- 前端预览面板 `asset_url` 过期（10 分钟）：页面刷新时重新拉列表拿新 URL，不做前端续签
+
+## 7. 范围外（本期不做）
+
+- OCR（PaddleOCR）——VLM 转述替代，永不引入
+- 图片直传 agent 文件系统 / 视频提取 / 音频转述
+- 文档内嵌图的 VLM 批量解读（describe 按需调用维持现状）

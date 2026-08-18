@@ -657,11 +657,11 @@ def _validate_user_departments(session, payload: dict, role: str,
             raise HTTPException(status_code=400, detail="部门管理员须至少选择一个部门")
         if visible is not None and not set(dept_ids) <= visible:
             raise HTTPException(status_code=403, detail="含无权管理的部门")
-    else:  # user
-        if len(dept_ids) != 1:
-            raise HTTPException(status_code=400, detail="普通用户须且只能选择一个部门")
-        if visible is not None and dept_ids[0] not in visible:
-            raise HTTPException(status_code=403, detail="无权指定该部门")
+    else:  # user：R2 放开为多部门（≥1），可见性校验不变
+        if len(dept_ids) < 1:
+            raise HTTPException(status_code=400, detail="普通用户须至少选择一个部门")
+        if visible is not None and not set(dept_ids) <= visible:
+            raise HTTPException(status_code=403, detail="含无权指定的部门")
     existing = {d.id for d in session.query(Department)
                 .filter(Department.tenant_id == tenant_id).all()}
     if not set(dept_ids) <= existing:

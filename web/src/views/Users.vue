@@ -68,7 +68,7 @@
                      :disabled="editingId && currentRole === 'dept_admin'">
             <el-option label="超管（全部部门）" value="admin" />
             <el-option label="部门管理员（可多选部门）" value="dept_admin" />
-            <el-option label="普通用户（唯一部门）" value="user" />
+            <el-option label="普通用户（可多选部门）" value="user" />
           </el-select>
         </el-form-item>
         <el-form-item label="部门" required>
@@ -78,9 +78,9 @@
                      multiple placeholder="选择一个或多个部门（必选）" style="width: 100%">
             <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
-          <!-- 普通用户：单选必选（共享区自动可见，不列入选择） -->
-          <el-select v-else v-model="form.department_id"
-                     placeholder="选择所属部门（必选）" style="width: 100%">
+          <!-- 普通用户：多选必选（共享区自动可见，不列入选择） -->
+          <el-select v-else v-model="form.department_ids"
+                     multiple placeholder="选择一个或多个部门（必选）" style="width: 100%">
             <el-option v-for="d in selectableDepts" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
         </el-form-item>
@@ -122,7 +122,7 @@ const currentPage = ref(1)
 const pageSize = ref(15)
 const dialogOpen = ref(false)
 const editingId = ref(null)
-const form = reactive({ username: '', role: 'user', department_ids: [], department_id: null, generate_key: false })
+const form = reactive({ username: '', role: 'user', department_ids: [], generate_key: false })
 // 当前登录角色（localStorage 由 Login.vue 写入）：dept_admin 编辑时角色控件禁用（后端仅超管可改角色）
 const currentRole = JSON.parse(localStorage.getItem('docspace_user') || '{}').role || ''
 const keyDialog = ref(false)
@@ -154,7 +154,6 @@ async function loadDepts() {
 
 function onRoleChange() {
   form.department_ids = []
-  form.department_id = null
 }
 
 function validateDepartments() {
@@ -167,8 +166,8 @@ function validateDepartments() {
     ElMessage.warning('部门管理员须至少选择一个部门')
     return false
   }
-  if (form.role === 'user' && !form.department_id) {
-    ElMessage.warning('请选择所属部门（共享区自动可见，无需选择）')
+  if (form.role === 'user' && !form.department_ids.length) {
+    ElMessage.warning('请至少选择一个部门（共享区自动可见，无需选择）')
     return false
   }
   return true
@@ -180,11 +179,7 @@ async function createUser() {
     return
   }
   if (!validateDepartments()) return
-  // 普通用户单选 → 后端期望 department_ids 数组（恰 1 个）
-  const department_ids = form.role === 'user'
-    ? (form.department_id ? [form.department_id] : [])
-    : form.department_ids
-  const { data } = await api.post('/users', { ...form, username: form.username.trim(), department_ids })
+  const { data } = await api.post('/users', { ...form, username: form.username.trim() })
   dialogOpen.value = false
   if (data.key) showKey(data.key)
   ElMessage.success('用户已创建')
@@ -197,7 +192,6 @@ function openEdit(row) {
   form.username = row.username
   form.role = row.role
   form.department_ids = row.role === 'admin' ? [] : [...(row.department_ids || [])]
-  form.department_id = row.role === 'user' ? (row.department_ids?.[0] || null) : null
   form.generate_key = false
   loadDepts()  // 弹窗打开时重拉部门（新建部门后立刻可选）
   dialogOpen.value = true
@@ -209,13 +203,10 @@ async function saveEdit() {
     return
   }
   if (!validateDepartments()) return
-  const department_ids = form.role === 'user'
-    ? (form.department_id ? [form.department_id] : [])
-    : form.department_ids
   await api.patch(`/users/${editingId.value}`, {
     username: form.username.trim(),
     role: form.role,
-    department_ids,
+    department_ids: form.department_ids,
   })
   dialogOpen.value = false
   editingId.value = null
@@ -229,7 +220,6 @@ function openCreate() {
   form.username = ''
   form.role = 'user'
   form.department_ids = []
-  form.department_id = null
   form.generate_key = false
   loadDepts()
   dialogOpen.value = true

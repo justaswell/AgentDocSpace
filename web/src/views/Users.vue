@@ -5,7 +5,7 @@
         <el-button type="primary" @click="deptDialog = true">新建部门</el-button>
         <span class="spacer" />
       </div>
-      <el-table :data="depts" stripe empty-text="暂无部门空间">
+      <el-table :data="pagedDepts" stripe empty-text="暂无部门空间">
         <el-table-column prop="name" label="部门" min-width="160" />
         <el-table-column label="类型" width="100">
           <template #default="{ row }">
@@ -24,6 +24,10 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination style="margin-top: 12px; justify-content: flex-end"
+                     layout="total, sizes, prev, pager, next" :total="depts.length"
+                     v-model:current-page="deptPage" v-model:page-size="pageSize"
+                     :page-sizes="[4, 10, 20]" background @size-change="onSizeChange" />
     </el-card>
 
     <el-card>
@@ -31,7 +35,7 @@
         <el-button type="primary" @click="dialogOpen = true">新建用户</el-button>
         <span class="spacer" />
       </div>
-      <el-table :data="users" stripe empty-text="暂无用户">
+      <el-table :data="pagedUsers" stripe empty-text="暂无用户">
         <el-table-column prop="username" label="姓名" min-width="140" />
         <el-table-column label="角色" width="130">
           <template #default="{ row }">
@@ -77,6 +81,10 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-pagination style="margin-top: 12px; justify-content: flex-end"
+                     layout="total, sizes, prev, pager, next" :total="users.length"
+                     v-model:current-page="userPage" v-model:page-size="pageSize"
+                     :page-sizes="[4, 10, 20]" background @size-change="onSizeChange" />
     </el-card>
 
     <!-- 新建用户弹窗（M9：角色三态 + 部门控件三态） -->
@@ -158,6 +166,27 @@ const form = reactive({ username: '', role: 'user', department_ids: [], departme
 const keyDialog = ref(false)
 const plainKey = ref('')
 
+// 分页：部门/用户表各自独立页码，每页 4 条（可切换 4/10/20）
+const pageSize = ref(4)
+const deptPage = ref(1)
+const userPage = ref(1)
+const pagedDepts = computed(() =>
+  depts.value.slice((deptPage.value - 1) * pageSize.value, deptPage.value * pageSize.value))
+const pagedUsers = computed(() =>
+  users.value.slice((userPage.value - 1) * pageSize.value, userPage.value * pageSize.value))
+
+function onSizeChange() {
+  deptPage.value = 1
+  userPage.value = 1
+}
+
+function clampPages() {
+  const maxDept = Math.max(1, Math.ceil(depts.value.length / pageSize.value))
+  const maxUser = Math.max(1, Math.ceil(users.value.length / pageSize.value))
+  deptPage.value = Math.min(deptPage.value, maxDept)
+  userPage.value = Math.min(userPage.value, maxUser)
+}
+
 const deptNameMap = ref({})
 // 共享区自动对所有用户可见（D4/D6），不作为「所属部门」供选择
 const selectableDepts = computed(() => depts.value.filter((d) => !d.is_shared))
@@ -169,6 +198,7 @@ function deptNames(ids) {
 async function load() {
   const { data } = await api.get('/users')
   users.value = data
+  clampPages()
 }
 
 function onRoleChange() {
@@ -268,6 +298,7 @@ async function loadDepts() {
   const { data } = await api.get('/departments')
   depts.value = data
   deptNameMap.value = Object.fromEntries(data.map((d) => [d.id, d.name]))
+  clampPages()
 }
 
 async function createDept() {

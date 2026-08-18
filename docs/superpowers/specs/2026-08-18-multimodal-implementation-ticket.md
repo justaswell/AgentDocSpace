@@ -1,7 +1,7 @@
 # 多模态通道与图片 VLM 化实施执行单（reasonix）
 
 > 日期：2026-08-18 ｜ 依据：`2026-08-18-multimodal-channel-design.md`（决策 D1–D10）
-> 范围：① URL 通道 + ② MCP 工具化 + ③ 上传即转述（图片文档 + 内嵌图全量）+ D9 find_qa 增强 + ④ 管理后台展示
+> 范围：① URL 通道 + ② MCP 工具化 + ③ 上传即转述（图片文档 + 内嵌图全量）+ D9 find_qa 增强 + ④ 管理后台展示 + 改动 8 部门/用户拆分分页（用户口头需求 2026-08-18 确认）
 > 边界：agent 侧渲染不做（要素可触达即可）；PaddleOCR 永不引入
 
 ## 改动 1：资源访问通道（D1）
@@ -51,6 +51,16 @@
 | `tests/test_transcribe_images.py` | T4 | 幂等（只补未转述）；失败列表打印 |
 | `tests/test_find_qa_images.py` | T5 | match 附带 url（GET 200）；无资产空列表；越权沿用 |
 | `tests/test_admin_assets.py` | T6 | 可见 200 / 越权 403；Q&A 页渲染数据正确 |
+| `tests/test_admin_pagination.py` | T7 | departments/users 分页（total 正确）；收窄 + 分页共存（dept_admin 不可见用户不计入 total）；不传参数全量兼容旧调用 |
+
+## 改动 8：部门管理 / 用户管理拆分 + 分页（用户口头需求，2026-08-18 确认）
+
+- `web/src/router/index.js`：新增 `/departments` → Departments.vue（标题「部门管理」）；`/users` 标题改「用户管理」；侧边菜单自动挂载
+- `web/src/views/Departments.vue`（新建）：从 Users.vue 拆出部门卡片——列表/新建/删除
+- `web/src/views/Users.vue`：移除部门卡片，仅保留用户管理
+- 两个页面分页统一为 Audit.vue 模式：`page-sizes=[10, 15, 20]` 默认 15，`layout="total, sizes, prev, pager, next"`，size/current 变化重新加载
+- `src/docspace/admin.py`：`/departments`、`/users` 加可选 `page`/`page_size`（**不传 = 全量返回**，兼容旧调用——部门下拉/Docs/WIKI 不受影响）；传参返回 `{"total", "items"}`
+- **dept_admin 收窄先于分页**：先内存过滤可见性再分页切片（不破坏 D9 权限）
 
 ## 验收标准
 
@@ -61,11 +71,13 @@
 | V3 | 转述 | 上传 png 立即转述（read 有内容、search 可搜图内文字）；PDF 内嵌图转述段落进所属页；失败降级不阻断 |
 | V4 | find_qa | 命中问答对返回附带图片 URL |
 | V5 | 后台 | 文档页图片预览 + Q&A 页图片渲染可用；越权 403 |
-| V6 | 回归 | `python -m pytest` 全量通过（当前 152 + 新增 ≈ 178）；`cd web && npm run build` 通过 |
+| V6 | 回归 | `python -m pytest` 全量通过（当前 152 + 新增 ≈ 185）；`cd web && npm run build` 通过 |
+| V7 | 拆分分页 | 侧边栏「部门管理」「用户管理」两个独立页面；每页 15 条可选 10/15/20；部门下拉等旧调用不受影响（不传分页参数仍全量）；dept_admin 收窄正确 |
 
 ## 完成后
 
 - README「待优化项」删除第 2 条（多模态回答已完成），「M8 冒烟验证记录」补一段：多模态通道冒烟（URL 签名/工具/转述/后台预览）
+- README M9 记录补一句：部门与用户拆分为两个独立页面（部门管理/用户管理），分页 10/15/20 默认 15
 - memory `pending-optimizations.md` 第 2 条标记完成
 
 ## 坑位记录（实施时验证）
@@ -75,3 +87,4 @@
 - 上传耗时：内嵌图全量转述为分钟级（顺序执行），接受；并发留后续
 - 测试 mock VLM：monkeypatch `vision.transcribe_image`（或 httpx）返回固定转述文本
 - 视觉未配置时全链路降级行为必须在测试覆盖（CI 无 API key）
+- dept_admin 用户列表收窄是内存过滤：分页切片必须在过滤后（先过滤再分页），避免分页越过可见性边界

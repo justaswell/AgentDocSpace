@@ -9,6 +9,7 @@
         <el-menu :default-active="$route.path" router>
           <el-menu-item v-if="!isVendor" index="/dashboard">工作台</el-menu-item>
           <el-menu-item v-if="!isVendor" index="/docs">文档管理</el-menu-item>
+          <el-menu-item v-if="!isVendor" index="/qualifications">资质库</el-menu-item>
           <el-menu-item v-if="!isVendor" index="/departments">部门管理</el-menu-item>
           <el-menu-item v-if="!isVendor" index="/users">用户管理</el-menu-item>
           <el-menu-item v-if="!isVendor" index="/qa">Q&A 库</el-menu-item>

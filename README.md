@@ -62,7 +62,7 @@ agent 侧 MCP 配置：
 ## 待优化项
 
 - 引入 **llmwiki** 与「写文章」skill：让 agent 写作类任务可借助 llmwiki 知识库检索 + 写文章技能，产出高质量文档
-- 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接
+- 多模态回答：目前 read/describe 返回纯文本，后续支持返回图片、视频等资源链接（含图片问答兼容：图片格式文档 png/jpg 因 PaddleOCR 未装保持 pending；`describe` 视觉理解可用；问答对与管理后台 Q&A 页目前无图片展示能力）
 
 ## M6 管理后台补全冒烟验证记录
 

@@ -30,7 +30,7 @@
 **Interfaces:**
 - Produces: `models.Qualification`（表 `qualifications`）；`models.Department.is_qualification`；upgrade 版本 `m10`，为存量租户幂等创建「资质库」部门
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 1: 资质模型与升级。"""
@@ -83,12 +83,12 @@ def test_upgrade_idempotent(tmp_path):
         assert depts == 1
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_models.py -v`
 Expected: FAIL（Qualification/ImportError/AttributeError）
 
-- [ ] **Step 3: models.py 加模型**
+- [x] **Step 3: models.py 加模型**
 
 `src/docspace/models.py`：`from datetime import date` 并入现有 import；`from sqlalchemy import ... Date` 加入；Department 加列；末尾加 Qualification：
 
@@ -128,7 +128,7 @@ class Qualification(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 ```
 
-- [ ] **Step 4: upgrade.py 升版本 + 补列 + 每租户建资质库部门**
+- [x] **Step 4: upgrade.py 升版本 + 补列 + 每租户建资质库部门**
 
 `scripts/upgrade.py`：`CURRENT_VERSION = "m10"`；`upgrade_engine()` 内 `_ensure_column(...)` 之后追加：
 
@@ -148,12 +148,12 @@ class Qualification(Base):
                     "VALUES (:t, '资质库', 0, 1)"), {"t": tid})
 ```
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_models.py -v`
 Expected: PASS（2 个用例）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/docspace/models.py scripts/upgrade.py tests/test_qualification_models.py
@@ -174,7 +174,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: 现有 `_validate_user_departments(session, payload, role, dept_ids)`
 - Produces: 普通 user 可属 ≥1 部门（原恰 1 个）；前端 department_ids 数组直传
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 2: 普通用户多部门。"""
@@ -234,12 +234,12 @@ def test_create_user_requires_at_least_one_department(tmp_path):
 
 （测试需 `import pytest`；department id 依赖 seed 顺序为 1/2，如不稳定改为按 name 查询 id。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_user_multi_dept.py -v`
 Expected: FAIL（第一个用例 depts 恒 {1} 或 400）
 
-- [ ] **Step 3: admin.py 放开校验**
+- [x] **Step 3: admin.py 放开校验**
 
 `src/docspace/admin.py` `_validate_user_departments` 的 user 分支改为：
 
@@ -251,7 +251,7 @@ Expected: FAIL（第一个用例 depts 恒 {1} 或 400）
             raise HTTPException(status_code=403, detail="含无权指定的部门")
 ```
 
-- [ ] **Step 4: Users.vue 单选改多选**
+- [x] **Step 4: Users.vue 单选改多选**
 
 `web/src/views/Users.vue`：
 - 删除 `department_id` 单选 el-select（`v-else` 分支），普通用户改用与 dept_admin 相同的 `multiple` el-select（v-model 绑 `form.department_ids`），placeholder「选择一个或多个部门（必选）」
@@ -259,14 +259,14 @@ Expected: FAIL（第一个用例 depts 恒 {1} 或 400）
 - submit 处删除「普通用户单选 → 数组」转换，统一 `department_ids` 直传
 - `editUser` 回填处（现只对非 admin 传 `row.department_ids`）保持不动（数组已兼容）
 
-- [ ] **Step 5: 跑测试确认通过 + 前端构建**
+- [x] **Step 5: 跑测试确认通过 + 前端构建**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_user_multi_dept.py -v`
 Expected: PASS
 Run: `cd web && npm run build`
 Expected: 构建成功（无编译错误）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/docspace/admin.py web/src/views/Users.vue tests/test_user_multi_dept.py
@@ -287,7 +287,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: `models.Department.is_qualification`（Task 1）
 - Produces: dept_admin 的 `allowed_department_ids` / 后台可见部门集合包含资质库部门
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 3: 资质库部门可见性（admin/vendor/dept_admin 默认拥有；user 按分配）。"""
@@ -340,12 +340,12 @@ def test_plain_user_without_grant_does_not_see_qual(tmp_path):
     assert _dept_by_name(ctx.allowed_department_ids) is False
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qual_lib_visibility.py -v`
 Expected: FAIL（dept_admin 无资质库）
 
-- [ ] **Step 3: auth.py dept_admin 并入资质库部门**
+- [x] **Step 3: auth.py dept_admin 并入资质库部门**
 
 `src/docspace/auth.py` `resolve_api_key` 的 else 分支（dept_admin/user 共用）追加：
 
@@ -358,7 +358,7 @@ Expected: FAIL（dept_admin 无资质库）
                     dept_ids.append(qd.id)
 ```
 
-- [ ] **Step 4: admin.py `_visible_dept_ids` dept_admin 并入**
+- [x] **Step 4: admin.py `_visible_dept_ids` dept_admin 并入**
 
 `src/docspace/admin.py` `_visible_dept_ids` 的 UserDepartment 分支后、return 前追加：
 
@@ -372,12 +372,12 @@ Expected: FAIL（dept_admin 无资质库）
     return dept_ids | shared
 ```
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qual_lib_visibility.py -v`
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/docspace/auth.py src/docspace/admin.py tests/test_qual_lib_visibility.py
@@ -405,7 +405,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
   - `qualifications.parse_image_qualification(image_bytes, mime) -> dict`（手动上传预填：OCR→LLM，空/低置信 VLM 兜底，取首条）
   - `qualifications.judge_page(session, doc, page, text) -> list[dict]`（OCR 文字→LLM；空/低置信→VLM 兜底：有资产用资产字节，否则 pdftoppm 页图）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 4: 判断链路（LLM 主链路 + VLM 兜底 + 手动预填）。"""
@@ -493,12 +493,12 @@ def test_vlm_fallback_used_when_ocr_empty(tmp_path, monkeypatch):
     assert out and out[0]["category"] == "许可证"
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_judge.py -v`
 Expected: FAIL（模块/函数不存在）
 
-- [ ] **Step 3: config.py 加 text_model**
+- [x] **Step 3: config.py 加 text_model**
 
 `src/docspace/config.py` 视觉配置块追加：
 
@@ -507,7 +507,7 @@ Expected: FAIL（模块/函数不存在）
     text_model: str = "qwen-vl-max"
 ```
 
-- [ ] **Step 4: vision.py 判断函数（LLM 文本 + VLM 兜底改造）**
+- [x] **Step 4: vision.py 判断函数（LLM 文本 + VLM 兜底改造）**
 
 `src/docspace/vision.py`：
 - `QUALIFICATION_PROMPT` 替换为数组版（VLM 兜底用），并新增 `QUALIFICATION_TEXT_PROMPT`：
@@ -614,7 +614,7 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
     return [e for e in _parse_json_array(answer) if e.get("is_qualification")]
 ```
 
-- [ ] **Step 5: qualifications.py 判断层**
+- [x] **Step 5: qualifications.py 判断层**
 
 新建 `src/docspace/qualifications.py`：
 
@@ -702,7 +702,7 @@ def parse_image_qualification(image_bytes: bytes, mime: str) -> dict:
 
 （`judge_qualification_text`/`judge_qualification` 的 session 参数传 None 安全：LLM 函数只用 session 写 VisionCache，传 None 会崩——需处理。为简单，`parse_image_qualification` 内不传缓存：VLM 分支传 None 时 VisionCache 写入会 AttributeError。解法：judge_qualification 对 session=None 跳过缓存读写。计划内代码需注明：在 judge_qualification 中 `if session is not None:` 包住 VisionCache 读写。）
 
-- [ ] **Step 6: 修正 vision.py 对 session=None 的兼容**
+- [x] **Step 6: 修正 vision.py 对 session=None 的兼容**
 
 `judge_qualification_text` 无 session 使用（安全）；`judge_qualification` 的缓存读写与 commit 用 `if session is not None:` 包裹：
 
@@ -719,12 +719,12 @@ def parse_image_qualification(image_bytes: bytes, mime: str) -> dict:
 ```
 且函数尾部缓存写入包 `if session is not None:`。
 
-- [ ] **Step 7: 跑测试确认通过**
+- [x] **Step 7: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_judge.py -v`
 Expected: PASS（4 个用例）
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/docspace/config.py src/docspace/vision.py src/docspace/qualifications.py tests/test_qualification_judge.py
@@ -751,7 +751,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
   - `qualifications._process_qual_queue_item(document_id)`
   - `qualifications.start_qual_worker() -> threading.Thread`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 5: 归集同步（键 (doc,page,seq)、软删不复活、资质库部门跳过）。"""
@@ -843,12 +843,12 @@ def test_worker_processes_queue_item(tmp_path, monkeypatch):
 
 （最后一个断言验证"worker 链路不抛异常"即可，mock 下计数为 0 属预期；真实落库由 test_sync_inserts_and_updates 覆盖。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_sync.py -v`
 Expected: FAIL（模块/函数不存在）
 
-- [ ] **Step 3: qualifications.py 同步 + 队列**
+- [x] **Step 3: qualifications.py 同步 + 队列**
 
 `src/docspace/qualifications.py` 追加：
 
@@ -1061,7 +1061,7 @@ def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
         doc.status = "ready"
 ```
 
-- [ ] **Step 4: ingest_document 尾部入队**
+- [x] **Step 4: ingest_document 尾部入队**
 
 `src/docspace/services.py` `ingest_document` 末尾（`session.commit()` 之后）：
 
@@ -1072,7 +1072,7 @@ def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
     return doc
 ```
 
-- [ ] **Step 5: main.py lifespan spawn worker**
+- [x] **Step 5: main.py lifespan spawn worker**
 
 `src/docspace/main.py` `_lifespan` 内 `async with` 之前：
 
@@ -1081,12 +1081,12 @@ def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
         start_qual_worker()  # 资质自动归集后台线程（daemon，随进程退出）
 ```
 
-- [ ] **Step 6: 跑测试确认通过**
+- [x] **Step 6: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_sync.py -v`
 Expected: PASS
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/docspace/qualifications.py src/docspace/services.py src/docspace/main.py tests/test_qualification_sync.py
@@ -1106,7 +1106,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: Task 4 `parse_image_qualification`；Task 5 `sync_qualifications` / `ensure_qualification_department`；`services.sign_asset_url` / `ingest_document` / `DocumentAsset`
 - Produces: 6 个 admin 路由（见下）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 6: 资质后台 API。"""
@@ -1196,12 +1196,12 @@ def test_delete_and_recollect(tmp_path, monkeypatch):
     assert r.json()["total"] == 0  # 软删后列表不返回
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_api.py -v`
 Expected: FAIL（404 路由不存在）
 
-- [ ] **Step 3: admin.py 新增资质路由**
+- [x] **Step 3: admin.py 新增资质路由**
 
 `src/docspace/admin.py` 追加（放在文件尾部、模块级 `router` 之后；`parse_image_qualification`、`sync_qualifications`、`ensure_qualification_department` 均为 `from docspace.qualifications import ...` 懒导入）：
 
@@ -1399,7 +1399,7 @@ def recollect_qualifications(body: dict, payload: dict = Depends(_auth_header)):
 
 （recollect 用现有 `_visible_dept_ids` 即可，无需构造 UserContext。实施时验证 `UploadFile` / `File` / `Form` 已在 admin.py 顶部导入（`from fastapi import ... UploadFile, File, Form ...`），如缺 `Form` 则补导入。）
 
-- [ ] **Step 4: 成员管理路由**
+- [x] **Step 4: 成员管理路由**
 
 同一文件追加：
 
@@ -1462,12 +1462,12 @@ def remove_qual_member(uid: int, payload: dict = Depends(_auth_header)):
         return {"ok": True}
 ```
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_api.py -v`
 Expected: PASS（3 个用例）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/docspace/admin.py tests/test_qualification_api.py
@@ -1491,7 +1491,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
   - `qualifications.list_qualifications(session, user, category=None, domain=None, department=None, path=None) -> dict`
   - `qualifications.refresh_qualifications(session, user, department=None, path=None) -> dict`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 7: MCP collect_qualifications 读库语义。"""
@@ -1576,12 +1576,12 @@ async def test_collect_unauthorized_note(tmp_path, monkeypatch):
     assert "无资质库" in (data.get("note") or "")
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_mcp.py -v`
 Expected: FAIL（工具行为/函数不存在）
 
-- [ ] **Step 3: qualifications.py 读库 + refresh**
+- [x] **Step 3: qualifications.py 读库 + refresh**
 
 `src/docspace/qualifications.py` 追加：
 
@@ -1672,7 +1672,7 @@ def refresh_qualifications(session: Session, user, department: str | None = None
     return list_qualifications(session, user, department=department, path=path)
 ```
 
-- [ ] **Step 4: mcp_server.py 替换工具实现**
+- [x] **Step 4: mcp_server.py 替换工具实现**
 
 `src/docspace/mcp_server.py:193-215` 替换为：
 
@@ -1693,16 +1693,16 @@ def collect_qualifications(department: str | None = None, path: str | None = Non
 
 （文件顶部或函数内 `from docspace.qualifications import list_qualifications as services_list_qualifications, refresh_qualifications as services_refresh_qualifications`；旧 `services.collect_qualifications` 调用删除。`services.py` 中旧 `collect_qualifications` 函数与 `_QUALIFICATION_FORMATS` 一并删除——确认无其他引用：仅 mcp_server 使用。）
 
-- [ ] **Step 5: 改写 test_mcp_images.py T2 用例**
+- [x] **Step 5: 改写 test_mcp_images.py T2 用例**
 
 `tests/test_mcp_images.py` 中 `test_t2_collect_qualifications_with_url`：改为上传文档 → 触发 sync（直接调 `qualifications.sync_qualifications`）→ 工具读库返回带 category/url 的条目；断言返回含 `category` 与 `images[0]` 可 GET 200。其余 T2 用例（get_images/越权/refresh/审计）保留，refresh 用例改为断言「重跑后读库结果」。（越权用例语义不变：无权限文档路径的 PermissionError 已不适用于读库工具——该用例改为未授权用户返回空+note。）
 
-- [ ] **Step 6: 跑测试确认通过**
+- [x] **Step 6: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_mcp.py tests/test_mcp_images.py -v`
 Expected: PASS
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/docspace/qualifications.py src/docspace/mcp_server.py src/docspace/services.py tests/test_qualification_mcp.py tests/test_mcp_images.py
@@ -1722,7 +1722,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: Task 5 `refresh_wiki_category_pages`（已在 Task 5 落地）/ `ensure_qualification_department`；`services._write_view` / `_view_path`
 - Produces: wiki 索引页生成行为验证；`write_doc` 对 `_wiki/资质库/` 抛 `ValueError`（mcp_server 捕获走 denied 审计）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 """Task 8: wiki 资质索引页。"""
@@ -1777,16 +1777,16 @@ def test_wiki_category_pages_generated(tmp_path):
             assert ("营业执照" if name == "营业执照" else "安全生产许可证") in text
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_wiki.py -v`
 Expected: FAIL（资质库部门下无 `_wiki/资质库/` 文档——Task 5 实现只对已存在类别记录生成页面，测试种子数据未触发刷新，属预期失败；本任务验证实现正确性）
 
-- [ ] **Step 3: 确认 refresh_wiki_category_pages 已就绪**
+- [x] **Step 3: 确认 refresh_wiki_category_pages 已就绪**
 
 真实实现已在 Task 5 Step 3 落地（worker 调用方需要），本任务直接复用，无需重复代码。若 Task 5 之后实现有缺（如 `_write_view` 页数参数不匹配），在此修复。
 
-- [ ] **Step 4: write_doc 禁止 `_wiki/资质库/`**
+- [x] **Step 4: write_doc 禁止 `_wiki/资质库/`**
 
 `src/docspace/services.py` `write_doc`（:301）的 `_wiki/` 前缀校验之后追加：
 
@@ -1799,12 +1799,12 @@ Expected: FAIL（资质库部门下无 `_wiki/资质库/` 文档——Task 5 实
 
 （`write_doc` 违规统一抛 `ValueError`，mcp_server 侧捕获后走 denied 审计——现有机制不动。`_wiki/资质库/` 检查必须放在 `_wiki/` 前缀检查**之后**。）
 
-- [ ] **Step 5: 跑测试确认通过**
+- [x] **Step 5: 跑测试确认通过**
 
 Run: `PYTHONPATH=src python -m pytest tests/test_qualification_wiki.py tests/test_mcp_tools.py -k "write" -v`
 Expected: PASS（wiki 用例 + write_doc 既有用例不回归）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/docspace/services.py tests/test_qualification_wiki.py
@@ -1825,7 +1825,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: Task 6 API（GET/POST/DELETE /qualifications、/qualifications/parse、/qualifications/members、/recollect）
 - Produces: 路由 `/qualifications`（菜单「资质库」）
 
-- [ ] **Step 1: 新建 Qualifications.vue**
+- [x] **Step 1: 新建 Qualifications.vue**
 
 `web/src/views/Qualifications.vue`（对齐现有 Docs.vue 的 api 封装与分页写法，核心结构）：
 
@@ -2027,7 +2027,7 @@ onMounted(load)
 
 （`api` 封装路径以现有 view 实际 import 为准，如 `../api` 或 `../utils/request`——查 Docs.vue 顶部 import 对齐；`el-date-picker` 回填需 `uploadForm.valid_until` 字符串兼容。详情页 thumb_url 过期后 403——页面刷新时重新拉取（对齐既有"不做前端续签"约定）。）
 
-- [ ] **Step 2: 注册路由 + 菜单**
+- [x] **Step 2: 注册路由 + 菜单**
 
 `web/src/router/index.js`：docs 之后加
 
@@ -2041,12 +2041,12 @@ onMounted(load)
           <el-menu-item v-if="!isVendor" index="/qualifications">资质库</el-menu-item>
 ```
 
-- [ ] **Step 3: 前端构建**
+- [x] **Step 3: 前端构建**
 
 Run: `cd web && npm run build`
 Expected: 构建成功
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add web/src/views/Qualifications.vue web/src/router/index.js web/src/layouts/AdminLayout.vue
@@ -2061,21 +2061,21 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 **Files:**
 - Test: 全量测试 + 前端构建
 
-- [ ] **Step 1: 全量 pytest**
+- [x] **Step 1: 全量 pytest**
 
 Run: `PYTHONPATH=src python -m pytest`
 Expected: 全绿（既有 208+ 用例 + 新增用例；重点回归：用户/部门用例、MCP 工具用例、admin 上传/删除用例、`test_mcp_images.py` 改写后行为）
 
-- [ ] **Step 2: 修复回归**
+- [x] **Step 2: 修复回归**
 
 如 `test_mcp_images.py` / 其他用例断言旧 collect_qualifications 实时计算语义 → 按 Task 7 读库语义调整；`_validate_user_departments` 改动如影响既有用户用例 → 对齐新「≥1」语义。逐项修复后重跑全量。
 
-- [ ] **Step 3: 前端构建**
+- [x] **Step 3: 前端构建**
 
 Run: `cd web && npm run build`
 Expected: 构建成功
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add -A

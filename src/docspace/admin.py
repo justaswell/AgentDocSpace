@@ -371,15 +371,18 @@ def list_departments(payload: dict = Depends(_auth_header)):
 
 @router.get("/users")
 def list_users(payload: dict = Depends(_auth_header)):
-    """用户列表。D3：过滤已删除；D9：dept_admin 仅见与自己部门有交集的用户。"""
+    """用户列表。D3：过滤已删除；D9：仅 dept_admin 视角按可见部门交集收窄
+    （admin/vendor_admin 全量——含 D8 新建的无部门关联超管）。"""
     tenant_id = _tenant_or_403(payload)
     from docspace.models import UserDepartment
 
     with session_scope() as session:
-        visible = _visible_dept_ids(session, payload)
         q = session.query(User).filter(User.tenant_id == tenant_id,
                                        User.is_deleted.is_(False))
         users = q.all()
+        visible = None
+        if payload.get("role") == "dept_admin":
+            visible = _visible_dept_ids(session, payload)
         rows = []
         for u in users:
             dept_ids = [ud.department_id for ud in session.query(UserDepartment)

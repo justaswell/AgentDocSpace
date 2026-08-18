@@ -199,6 +199,9 @@ async def test_t5_admin_full_scope(seeded):
             assert u.role == "admin"
             assert s.query(UserDepartment).filter(
                 UserDepartment.user_id == u.id).count() == 0
+        # admin 视角用户列表须包含无部门关联的新超管（D8 不存 UserDepartment 的回归）
+        rows = (await c.get("/api/admin/users", headers=_h(token))).json()
+        assert any(u["username"] == "boss2" for u in rows)
         # admin MCP 全部门
         ctx = resolve_api_key(seeded["admin_key"])
         assert ctx.role == "admin"

@@ -29,11 +29,12 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 
 const rows = ref([])
+const pollTimer = ref(null)
 
 async function load() {
   const { data } = await api.get('/qa')
@@ -47,7 +48,13 @@ async function clearAll() {
   load()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+})
 </script>
 
 <style scoped>

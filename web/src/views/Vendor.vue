@@ -25,12 +25,13 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api'
 
 const router = useRouter()
 const instances = ref([])
+const pollTimer = ref(null)
 
 function fmtBytes(b) {
   if (!b) return '0 B'
@@ -54,7 +55,13 @@ async function enter(row) {
   router.push('/dashboard')
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+})
 </script>
 
 <style scoped>

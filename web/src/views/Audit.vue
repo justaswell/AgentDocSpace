@@ -29,7 +29,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import api from '../api'
 
 const action = ref('')
@@ -38,6 +38,7 @@ const rows = ref([])
 const currentPage = ref(1)
 const pageSize = ref(15)
 const total = ref(0)
+const pollTimer = ref(null)
 
 async function load() {
   const params = { page: currentPage.value, page_size: pageSize.value }
@@ -52,7 +53,13 @@ function onActionChange() {
   load()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+})
 </script>
 
 <style scoped>

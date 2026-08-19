@@ -31,7 +31,14 @@ def _prompt_hash(prompt: str) -> str:
 QUALIFICATION_TEXT_PROMPT = (
     "以下是一份文档某一页的全文（可能含 OCR 提取文字，非原文）。"
     "判断这一页是否包含资质证明文件（营业执照、许可证、认证证书、其他资质证书等）"
-    "本身的表格/印章/编号内容——单纯文字提及证照不算。\n"
+    "本身的表格/印章/编号内容——单纯文字提及证照不算。\n\n"
+    "严格规则（必须遵守）：\n"
+    "1. 必须是资质证书/执照/批文本身的内容（含编号、印章、有效期、发证机构等证照要素），"
+    "而非对资质的文字描述、文章叙述、新闻报道。\n"
+    "2. 招标文件/采购要求中「投标人需具备XXX资质」「需提供XXX证书」等资格要求条款，"
+    "属于要求而非资质本体，一律不算。\n"
+    "3. 知识库/档案文章中「公司通过了XXX认证」「荣获XXX称号」等叙述性描述，不算。\n"
+    "4. 单纯列出资质名称清单（无证书编号/印章/表格等证照要素），不算。\n\n"
     "输出 JSON 数组（该页可能多张，0..N 条），每条："
     '{{"is_qualification": bool, "category": "营业执照|许可证|认证证书|其他", '
     '"domain": "领域（如 安全生产/食品/建筑，不确定留空字符串）", '
@@ -158,15 +165,18 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
     """OCR 文字 → 文本 LLM 资质判断（主链路，便宜快，无缓存）。
     返回条目数组（is_qualification 均为 True 的已过滤条目）；API 异常向上抛
     （调用方降级走 VLM 兜底）。"""
-    if not settings.vision_api_key or not settings.vision_base_url:
+    _llm_key = settings.llm_api_key or settings.vision_api_key
+    _llm_url = (settings.llm_base_url or settings.vision_base_url).rstrip("/")
+    _llm_model = settings.llm_model or settings.text_model
+    if not _llm_key or not _llm_url:
         return []
     payload = {
-        "model": settings.text_model,
+        "model": _llm_model,
         "messages": [{"role": "user",
                       "content": QUALIFICATION_TEXT_PROMPT.format(text=text[:4000])}],
     }
-    resp = httpx.post(f"{settings.vision_base_url.rstrip('/')}/chat/completions",
-                      headers={"Authorization": f"Bearer {settings.vision_api_key}"},
+    resp = httpx.post(f"{_llm_url}/chat/completions",
+                      headers={"Authorization": f"Bearer {_llm_key}"},
                       json=payload, timeout=120)
     resp.raise_for_status()
     answer = resp.json()["choices"][0]["message"]["content"]
@@ -174,14 +184,21 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
 
 
 def judge_qualification(session, tenant_id: int, document_id: int, page: int,
-                        image_bytes: bytes, mime: str) -> list[dict]:
+                        image_bytes: bytes, mime: str,
+                        asset_index: int | None = None) -> list[dict]:
     """图片级资质判断（VLM 兜底链路）：判断单张图是否为资质并输出分类。
-    固定 prompt 按 (tenant, doc, page, prompt_hash) 复用 VisionCache。
+    缓存键 (tenant, doc, page, prompt_hash, asset_index)——asset_index 区分同页多图。
+    传 session 启用缓存；传 asset_index=None 行为同旧（整页渲染图，page 维度缓存）。
     返回条目数组（is_qualification True 已过滤）；视觉未配置返回 []；
     API 异常向上抛（调用方整页跳过）。"""
     if not settings.vision_api_key or not settings.vision_base_url:
         return []
-    prompt_hash = _prompt_hash(QUALIFICATION_PROMPT)
+    # When asset_index is provided, embed it in prompt_hash to distinct per-image cache
+    base_hash = _prompt_hash(QUALIFICATION_PROMPT)
+    if asset_index is not None:
+        prompt_hash = _prompt_hash(QUALIFICATION_PROMPT + f"\n#asset={asset_index}")
+    else:
+        prompt_hash = base_hash
     if session is not None:
         cached = (session.query(VisionCache)
                   .filter(VisionCache.tenant_id == tenant_id,

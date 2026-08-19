@@ -112,7 +112,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -127,6 +127,7 @@ const form = reactive({ username: '', role: 'user', department_ids: [], generate
 const currentRole = JSON.parse(localStorage.getItem('docspace_user') || '{}').role || ''
 const keyDialog = ref(false)
 const plainKey = ref('')
+const pollTimer = ref(null)
 
 const deptNameMap = ref({})
 const depts = ref([])
@@ -279,7 +280,14 @@ function copyKey() {
   }
 }
 
-onMounted(() => { load(); loadDepts() })
+onMounted(() => {
+  load()
+  loadDepts()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+})
 </script>
 
 <style scoped>

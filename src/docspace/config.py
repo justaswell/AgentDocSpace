@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     vision_model: str = "qwen-vl-max"
     # 资质判断文本模型：复用视觉端点（base_url/api_key），模型名可换纯文本模型（如 qwen-turbo）
     text_model: str = "qwen-vl-max"
+    # LLM independent config (text-only model for qualification text judgment etc.)
+    # If llm_base_url / llm_api_key are empty, fall back to vision_base_url / vision_api_key
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = "qwen-plus"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
     # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖
@@ -26,6 +31,11 @@ class Settings(BaseSettings):
     max_read_lines: int = 1000       # read 单次硬上限（显式传大 limit 同样受约束）
     max_search_results: int = 50     # search 命中硬上限
     max_return_bytes: int = 524288   # 返回体积兜底（超长字段截断，防超长单行/异常大页）
+    # Qualification recheck mode for multi-asset pages:
+    #   ocr  - re-OCR each asset image individually, then LLM judge per image (default, cost-saving)
+    #   vlm  - use VLM to judge each asset image directly (accurate but expensive)
+    #   off  - legacy behavior, pick largest asset per page without per-image check
+    qualification_recheck_mode: str = "ocr"
 
 
 settings = Settings()

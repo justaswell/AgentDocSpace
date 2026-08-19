@@ -48,7 +48,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
@@ -58,6 +58,7 @@ const currentPage = ref(1)
 const pageSize = ref(15)
 const deptDialog = ref(false)
 const deptForm = ref({ name: '', is_shared: false })
+const pollTimer = ref(null)
 
 // 服务端分页（M10）：与 Audit.vue 同款模式，page-sizes 10/15/20 默认 15
 async function load() {
@@ -81,7 +82,13 @@ async function removeDept(row) {
   load()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+})
 </script>
 
 <style scoped>

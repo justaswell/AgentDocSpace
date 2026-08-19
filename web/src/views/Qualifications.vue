@@ -15,12 +15,32 @@
         </el-select>
         <el-button type="primary" @click="showUpload = true">手动上传资质</el-button>
         <el-button @click="openMembers()">成员管理</el-button>
-        <el-button @click="recollect()">重新归集</el-button>
+        <el-button type="primary" :loading="recollecting" @click="recollect()">重新归集</el-button>
+        <el-button v-if="selectedIds.length" type="danger" plain @click="batchDelete">
+          批量删除（{{ selectedIds.length }}）
+        </el-button>
+        <el-button v-if="items.length" @click="toggleSelectAll">
+          {{ allSelected ? '取消全选' : '全选' }}
+        </el-button>
       </div>
-      <el-table :data="items" v-loading="loading">
+      <!-- 归集进度条 -->
+      <el-alert v-if="recollectStatus.running"
+                :title="`正在归集 ${recollectStatus.done} / ${recollectStatus.total}` + (recollectStatus.current ? ` · ${recollectStatus.current}` : '')"
+                type="info" :closable="false" style="margin-bottom: 12px">
+        <el-progress :percentage="recollectPercent" :stroke-width="6" style="margin-top: 6px" />
+      </el-alert>
+      <el-alert v-if="recollectDone"
+                title="归集已完成"
+                type="success" :closable="true" style="margin-bottom: 12px"
+                @close="recollectDone = false" />
+      <el-table :data="items" v-loading="loading" @selection-change="onSelectionChange" ref="qualTable">
+        <el-table-column type="selection" width="40" />
         <el-table-column label="图片" width="70">
           <template #default="{ row }">
-            <el-image v-if="row.thumb_url" :src="row.thumb_url" fit="cover" style="width:48px;height:48px" />
+            <el-image v-if="row.thumb_url" :src="assetUrl(row.thumb_url)" fit="cover"
+                       :preview-src-list="[assetUrl(row.thumb_url)]"
+                       preview-teleported
+                       style="width:48px;height:48px;cursor:pointer" />
             <span v-else>—</span>
           </template>
         </el-table-column>
@@ -52,7 +72,7 @@
 
     <!-- 详情 -->
     <el-dialog v-model="showDetail" title="资质详情" width="560px">
-      <el-image v-if="detail.thumb_url" :src="detail.thumb_url" fit="contain" style="max-height:300px" />
+      <el-image v-if="detail.thumb_url" :src="assetUrl(detail.thumb_url)" :preview-src-list="[assetUrl(detail.thumb_url)]" preview-teleported fit="contain" style="max-height:300px; cursor: pointer" />
       <el-descriptions :column="1" border style="margin-top:12px">
         <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
         <el-descriptions-item label="类别">{{ detail.category }}</el-descriptions-item>
@@ -105,10 +125,10 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, onBeforeUnmount, reactive, ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
-import api from '../api'
+import api, { assetUrl } from '../api'
 
 const items = ref([])
 const total = ref(0)
@@ -126,6 +146,67 @@ const showMembers = ref(false)
 const members = ref([])
 const depts = ref([])
 const recollectDept = ref('')
+const qualTable = ref(null)
+const selectedIds = ref([])
+const allSelected = computed(() => items.value.length > 0 && selectedIds.value.length === items.value.length)
+
+function onSelectionChange(rows) {
+  selectedIds.value = rows.map(r => r.id)
+}
+
+function toggleSelectAll() {
+  qualTable.value?.toggleAllSelection()
+}
+
+async function batchDelete() {
+  try {
+    await ElMessageBox.confirm(`确认删除选中的 ${selectedIds.value.length} 条资质？`, '批量删除', { type: 'warning' })
+  } catch { return }
+  const { data } = await api.post('/qualifications/batch-delete', { ids: selectedIds.value })
+  ElMessage.success(`已删除 ${data.deleted} 条${data.failed ? `，${data.failed} 条失败` : ''}`)
+  selectedIds.value = []
+  load()
+}
+
+// 归集进度
+const recollecting = ref(false)
+const recollectStatus = reactive({ running: false, total: 0, done: 0, current: '' })
+const recollectDone = ref(false)
+const recollectPercent = computed(() => {
+  if (recollectStatus.total <= 0) return 0
+  return Math.round((recollectStatus.done / recollectStatus.total) * 100)
+})
+const pollTimer = ref(null)
+
+async function pollRecollectStatus() {
+  try {
+    const { data } = await api.get('/qualifications/recollect/status')
+    Object.assign(recollectStatus, data)
+    if (data.running) {
+      recollecting.value = true
+    } else if (recollecting.value) {
+      // 刚刚完成
+      recollecting.value = false
+      recollectDone.value = true
+      load()  // 刷新列表
+    }
+  } catch { /* ignore */ }
+}
+
+function startPoll() {
+  stopPoll()
+  pollTimer.value = setInterval(() => {
+    pollRecollectStatus()
+    load()
+  }, 3000)
+}
+
+function stopPoll() {
+  if (pollTimer.value) {
+    clearInterval(pollTimer.value)
+    pollTimer.value = null
+  }
+}
 
 async function load() {
   loading.value = true
@@ -148,9 +229,15 @@ async function recollect() {
   const scope = recollectDept.value ? `部门「${recollectDept.value}」` : '全部可见部门'
   await ElMessageBox.confirm(`重新归集会对${scope}的 ready 文档重新跑资质判断（逐页 LLM，耗时视文档量而定）。继续？`, '提示')
   const body = recollectDept.value ? { department: recollectDept.value } : {}
-  await api.post('/qualifications/recollect', body)
-  ElMessage.success('归集完成')
-  load()
+  recollecting.value = true
+  recollectDone.value = false
+  try {
+    const { data } = await api.post('/qualifications/recollect', body)
+    ElMessage.success(data.message || '归集已开始')
+    startPoll()
+  } catch (e) {
+    recollecting.value = false
+  }
 }
 async function onUploadFile(file) {
   uploadFile.value = file.raw
@@ -203,7 +290,12 @@ async function toggleMember(row, val) {
 onMounted(() => {
   load()
   loadDepts()
+  // 检查是否有正在进行的归集任务
+  pollRecollectStatus().then(() => {
+    if (recollectStatus.running) startPoll()
+  })
 })
+onBeforeUnmount(stopPoll)
 </script>
 
 <style scoped>

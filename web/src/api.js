@@ -24,4 +24,19 @@ api.interceptors.response.use(
   },
 )
 
+
+/**
+ * Convert absolute asset URL to relative path so it goes through Vite proxy.
+ * Backend returns e.g. http://localhost:54930/assets/1/14/0001.jpg?token=...
+ * We strip the origin to get /assets/1/14/0001.jpg?token=...
+ */
+export function assetUrl(url) {
+  if (!url) return ""
+  try {
+    const u = new URL(url, window.location.origin)
+    return u.pathname + u.search
+  } catch {
+    return url
+  }
+}
 export default api

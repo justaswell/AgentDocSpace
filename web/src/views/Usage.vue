@@ -24,21 +24,25 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import * as echarts from 'echarts'
 import api from '../api'
 
 const cards = ref([{ label: 'MCP 调用次数', value: 0 }])
 const bandChart = ref(null)
 const storeChart = ref(null)
+const pollTimer = ref(null)
+let bandInst = null
+let storeInst = null
 
-onMounted(async () => {
+async function load() {
   const { data } = await api.get('/usage')
   cards.value = [{ label: 'MCP 调用次数', value: data.mcp_calls }]
   const times = data.bandwidth.map((s) => s.ts.slice(11, 19))
   const inB = data.bandwidth.map((s) => (s.bytes_in / 1024).toFixed(1))
   const outB = data.bandwidth.map((s) => (s.bytes_out / 1024).toFixed(1))
-  echarts.init(bandChart.value).setOption({
+  if (!bandInst) bandInst = echarts.init(bandChart.value)
+  bandInst.setOption({
     tooltip: { trigger: 'axis' },
     legend: { data: ['入站 KB', '出站 KB'] },
     xAxis: { type: 'category', data: times },
@@ -48,13 +52,24 @@ onMounted(async () => {
       { name: '出站 KB', type: 'line', data: outB, smooth: true },
     ],
   })
-  echarts.init(storeChart.value).setOption({
+  if (!storeInst) storeInst = echarts.init(storeChart.value)
+  storeInst.setOption({
     tooltip: { trigger: 'axis' },
     xAxis: { type: 'category', data: data.storage_by_dept.map((d) => d.dept) },
     yAxis: { type: 'value' },
     series: [{ type: 'bar', data: data.storage_by_dept.map((d) => (d.bytes / 1024).toFixed(1)),
                itemStyle: { color: '#409eff' } }],
   })
+}
+
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
+  if (bandInst) bandInst.dispose()
+  if (storeInst) storeInst.dispose()
 })
 </script>
 

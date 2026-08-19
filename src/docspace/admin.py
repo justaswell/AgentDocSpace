@@ -502,7 +502,24 @@ def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
         try:
             data = get_storage().get(tenant_id, f"docs/{doc.id}")
         except Exception:
-            raise HTTPException(status_code=404, detail="源文件缺失，请重新上传")
+            # Fallback: wiki and other auto-generated docs have no stored source
+            # file; reconstruct from ReadableView (view layer text).
+            from docspace.services import _view_path, _read_view_lines
+            from docspace.models import ReadableView
+            views = (session.query(ReadableView)
+                     .filter(ReadableView.document_id == doc.id)
+                     .order_by(ReadableView.page).all())
+            if not views:
+                raise HTTPException(status_code=404,
+                                    detail="源文件缺失，请重新上传")
+            vp = _view_path(doc.id)
+            if not vp.exists():
+                raise HTTPException(status_code=404,
+                                    detail="源文件缺失，请重新上传")
+            parts = []
+            for v in views:
+                parts.append("\n".join(_read_view_lines(vp, v.line_start, v.line_count)))
+            data = "\n".join(parts).encode("utf-8")
         log(session, tenant_id, payload.get("user_id"), "download", "document",
             doc.id, detail=doc.path, result="ok")
         session.commit()
@@ -929,7 +946,12 @@ def usage(payload: dict = Depends(_auth_header)):
 def get_settings(payload: dict = Depends(_auth_header)):
     return {"vision_base_url": settings.vision_base_url,
             "vision_model": settings.vision_model,
-            "vision_api_key_set": bool(settings.vision_api_key)}
+            "vision_api_key_set": bool(settings.vision_api_key),
+            "llm_base_url": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
+            "text_model": settings.text_model,
+            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr")}
 
 
 @router.put("/settings")
@@ -939,12 +961,87 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
     if "vision_model" in body:
         settings.vision_model = body["vision_model"]
     if "vision_api_key" in body:
-        settings.vision_api_key = body["vision_api_key"]  # 不落盘，进程级
+        settings.vision_api_key = body["vision_api_key"]
+    if "llm_base_url" in body:
+        settings.llm_base_url = body["llm_base_url"]
+    if "llm_model" in body:
+        settings.llm_model = body["llm_model"]
+    if "llm_api_key" in body:
+        settings.llm_api_key = body["llm_api_key"]
+    if "qualification_recheck_mode" in body:
+        val = body["qualification_recheck_mode"]
+        if val in ("ocr", "vlm", "off"):
+            settings.qualification_recheck_mode = val
     return {"vision_base_url": settings.vision_base_url,
             "vision_model": settings.vision_model,
-            "vision_api_key_set": bool(settings.vision_api_key)}
+            "vision_api_key_set": bool(settings.vision_api_key),
+            "llm_base_url": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
+            "text_model": settings.text_model,
+            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr")}
 
 
+@router.post("/settings/test")
+def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
+    """Test VLM or LLM connectivity. body: {"type": "vlm"|"llm"}"""
+    import httpx
+    test_type = body.get("type", "vlm")
+    if test_type == "llm":
+        api_key = settings.llm_api_key or settings.vision_api_key
+        base_url = (settings.llm_base_url or settings.vision_base_url).rstrip("/")
+        model = settings.llm_model or settings.text_model
+        if not api_key or not base_url:
+            return {"ok": False, "error": "LLM API not configured"}
+        payload_req = {
+            "model": model,
+            "messages": [{"role": "user", "content": "Say hi"}],
+            "max_tokens": 5,
+        }
+    else:
+        api_key = settings.vision_api_key
+        base_url = settings.vision_base_url.rstrip("/")
+        model = settings.vision_model
+        if not api_key or not base_url:
+            return {"ok": False, "error": "VLM API not configured"}
+        tiny_png = _make_test_png()
+        payload_req = {
+            "model": model,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "What color?"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{tiny_png}"}},
+            ]}],
+            "max_tokens": 5,
+        }
+    try:
+        resp = httpx.post(f"{base_url}/chat/completions",
+                          headers={"Authorization": f"Bearer {api_key}"},
+                          json=payload_req, timeout=30)
+        if resp.status_code == 200:
+            content = resp.json()["choices"][0]["message"]["content"]
+            return {"ok": True, "model": model, "response": content[:100]}
+        else:
+            return {"ok": False, "status": resp.status_code, "error": resp.text[:300]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _make_test_png() -> str:
+    """Generate a 100x100 red PNG as base64 for VLM testing."""
+    import base64, struct, zlib
+    width, height = 100, 100
+    def make_chunk(chunk_type, data):
+        c = chunk_type + data
+        crc = struct.pack(">I", zlib.crc32(c) & 0xffffffff)
+        return struct.pack(">I", len(data)) + c + crc
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = make_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    raw = b""
+    for _ in range(height):
+        raw += b"\x00" + b"\xff\x00\x00" * width
+    idat = make_chunk(b"IDAT", zlib.compress(raw))
+    iend = make_chunk(b"IEND", b"")
+    return base64.b64encode(sig + ihdr + idat + iend).decode()
 # ---------- 厂商超级管理员端点（仅 role=vendor） ----------
 
 def _vendor_or_403(payload: dict) -> None:
@@ -1155,41 +1252,70 @@ def delete_qualification(qid: int, payload: dict = Depends(_auth_header)):
         return {"ok": True}
 
 
+@router.post("/qualifications/batch-delete")
+def batch_delete_qualifications(body: dict, payload: dict = Depends(_auth_header)):
+    """批量软删资质。body: {"ids": [1, 2, 3]}"""
+    from docspace.models import Qualification
+
+    tenant_id = _tenant_or_403(payload)
+    ids = body.get("ids", [])
+    if not ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    deleted = 0
+    failed = 0
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+        for qid in ids:
+            q = (session.query(Qualification)
+                 .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+            if q is None:
+                failed += 1
+                continue
+            q.status = "deleted"
+            deleted += 1
+        session.commit()
+        from docspace.qualifications import refresh_wiki_category_pages
+        refresh_wiki_category_pages(session, tenant_id)
+        session.commit()
+        return {"deleted": deleted, "failed": failed}
+
+
 @router.post("/qualifications/recollect")
 def recollect_qualifications(body: dict, payload: dict = Depends(_auth_header)):
-    """手动重跑归集（department 部门名 / path 文档路径 可选，留空=可见部门全部）。"""
-    from docspace.qualifications import sync_qualifications
-
+    """手动重跑归集（异步执行，立即返回待处理文档数；进度轮询 /qualifications/recollect/status）。"""
     tenant_id = _tenant_or_403(payload)
     dept_name = (body.get("department") or "").strip() or None
     path = (body.get("path") or "").strip() or None
     with session_scope() as session:
         _qual_dept_or_403(session, payload)
-        # 可见部门 = 后台可见集（_visible_dept_ids 已含资质库），排除资质库部门自身
         visible = _visible_dept_ids(session, payload)
-        dept_q = session.query(Department).filter(Department.tenant_id == tenant_id)
-        if visible is not None:
-            dept_q = dept_q.filter(Department.id.in_(visible))
-        depts = [d for d in dept_q.all() if not d.is_qualification]
-        if dept_name is not None:
-            depts = [d for d in depts if d.name == dept_name]
-            if not depts:
-                raise HTTPException(status_code=404, detail=f"部门不存在: {dept_name}")
-        count = 0
-        for d in depts:
-            q = session.query(Document).filter(
-                Document.tenant_id == tenant_id, Document.department_id == d.id,
-                Document.status == "ready")
-            if path is not None:
-                q = q.filter(Document.path == path)
-            for doc in q.all():
-                sync_qualifications(session, doc)
-                count += 1
-        session.commit()
-        from docspace.qualifications import refresh_wiki_category_pages
-        refresh_wiki_category_pages(session, tenant_id)
-        session.commit()
-        return {"ok": True, "documents": count}
+    from docspace.qualifications import recollect_async
+
+    total = recollect_async(tenant_id, visible, dept_name, path)
+    if total < 0:
+        raise HTTPException(status_code=409, detail="已有归集任务在运行中，请等待完成")
+    return {"ok": True, "total": total, "message": f"已开始归集，共 {total} 个文档"}
+
+
+@router.get("/qualifications/recollect/status")
+def recollect_status(payload: dict = Depends(_auth_header)):
+    """查询当前租户的归集进度。"""
+    tenant_id = _tenant_or_403(payload)
+    from docspace.qualifications import get_collect_status
+
+    return get_collect_status(tenant_id)
+
+
+@router.post("/qualifications/recollect/stop")
+def stop_recollect(payload: dict = Depends(_auth_header)):
+    """停止当前正在运行的归集任务（处理完当前文档后停止）。"""
+    tenant_id = _tenant_or_403(payload)
+    from docspace.qualifications import stop_recollect as _stop
+
+    stopped = _stop(tenant_id)
+    if stopped:
+        return {"ok": True, "message": "已请求停止，将在当前文档处理完成后停止"}
+    return {"ok": False, "message": "没有正在运行的归集任务"}
 
 
 @router.get("/qualifications/members")

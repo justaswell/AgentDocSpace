@@ -83,6 +83,52 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 
 ---
 
+## 2.0 环境组件版本表
+
+### 调试环境（开发机直跑）
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| OS | Ubuntu 24.04 (WSL2) | Windows Subsystem for Linux |
+| Python | 3.13 | 后端运行时 |
+| MySQL | 8.0 | 数据库（`root/root@127.0.0.1:3306`） |
+| MinIO | latest | 对象存储（`root/root@1234@127.0.0.1:9000`） |
+| Node.js | 20+ | 前端构建 |
+| npm | 10+ | 包管理 |
+| Vite | 5.4+ | 前端构建工具 |
+| Vue | 3.5+ | 前端框架 |
+| Element Plus | 2.8+ | UI 组件库 |
+| ECharts | 5.5+ | 图表库 |
+| FastAPI | 0.115+ | 后端 Web 框架 |
+| uvicorn | 0.30+ | ASGI 服务器 |
+| MCP SDK | 1.2~1.x | MCP 协议（2.x 移除了 FastMCP，锁定 1.x） |
+| SQLAlchemy | 2.0+ | ORM |
+| ripgrep | latest | 全文搜索（系统依赖） |
+| poppler-utils | latest | PDF 页渲染（系统依赖） |
+| LibreOffice | latest | doc/ppt/xls 老格式转换（系统依赖） |
+| RapidOCR (ONNX Runtime) | 1.2+ | 本地 OCR（模型随 wheel 分发，约 100MB） |
+
+> 调试模式下后端运行在端口 54930，前端 Vite 运行在端口 5173（`/api` 代理到后端）。用户自行启动前后端服务。
+
+### 正式部署环境（Docker 交付）
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| OS | Ubuntu 22.04 / 24.04 | 云服务器，≥2C4G（推荐 4G，LibreOffice 转换吃内存） |
+| Docker Engine | latest | 容器运行时 |
+| docker compose | latest | 编排 mysql / minio / docspace 三服务 |
+| 镜像内 Python | 3.13 | 多阶段镜像内置 |
+| 镜像内 MySQL | 8.0 | compose 服务 |
+| 镜像内 MinIO | latest | compose 服务 |
+| 镜像内 nginx | latest | 托管前端静态文件 + 反代 `/api/` 和 `/mcp` |
+| 镜像内 ripgrep | latest | 内置 |
+| 镜像内 poppler-utils | latest | 内置 |
+| 镜像内 LibreOffice | latest | 内置 |
+| 镜像内 libgomp1 | latest | ONNX Runtime 运行库（R3 OCR 需要） |
+
+> 正式部署对外端口 8080（nginx），MySQL/MinIO 仅容器内网不对外暴露。镜像升级后重启容器即自动完成数据库升级（`scripts.upgrade` 幂等执行）。
+
+
 ## 二、部署
 
 ### 2.1 开发机直跑
@@ -130,6 +176,64 @@ docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据
 
 **内部结构**（了解即可）：多阶段镜像（node 构建前端 → python 后端 + nginx）；nginx 同时托管前端静态文件并反代 `/api/`（不限请求体大小，支持文件夹批量上传）与 `/mcp`（长连接）。启动时 entrypoint 自动等 MySQL 就绪 → 执行 `scripts.upgrade`（幂等建表/补列）→ 起 uvicorn + nginx，**镜像升级后重启容器即完成数据库升级**。数据落在三个命名卷（mysql_data / minio_data / views_data），重装容器不丢数据。
 
+
+### 2.3 云服务器已有部署的增量更新
+
+当云服务器已通过 Docker Compose 部署过旧版本，需要更新到新版本时，按以下步骤操作：
+
+```bash
+# 1. 进入项目目录
+cd ~/AgentDocSpace            # 或实际克隆路径
+cd deploy
+
+# 2. 拉取最新代码
+cd .. && git pull origin main && cd deploy
+
+# 3.（可选）备份当前数据
+docker compose exec -T docspace python -m scripts.backup --outdir /data/backups
+
+# 4. 重新构建并启动镜像（自动跑 scripts.upgrade 完成数据库升级）
+docker compose up -d --build
+
+# 5. 验证服务状态
+docker compose ps             # 三个服务都要 running/healthy
+curl -I http://127.0.0.1:8080/ | head -1   # 期望 HTTP/1.1 200
+
+# 6. 验证 MCP 端点
+curl -s -X POST http://127.0.0.1:8080/mcp \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer <你的API_KEY>" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'
+```
+
+**增量更新注意事项**：
+- `docker compose up -d --build` 会自动重建镜像并启动；entrypoint 内的 `scripts.upgrade` 是幂等的，会自动补建新表/补列。
+- 旧数据不会丢失（MySQL/MinIO/views 数据在三个命名卷中，重建容器不丢数据）。
+- 如果 `.env` 有新增配置项（如 `DOCSPACE_LLM_MODEL`），需手动编辑 `deploy/.env` 追加（见下方配置项表）。
+- 前端会随镜像重建自动更新（nginx 托管的静态文件在 `web/dist/` 中，构建时打包进镜像）。
+
+**调试环境（非 Docker）的增量更新**：
+
+```bash
+cd ~/Projects/AgentDocSpace
+
+# 1. 拉取最新代码
+git pull origin main
+
+# 2. 更新依赖
+pip install -r requirements.txt
+
+# 3. 数据库升级（幂等）
+PYTHONPATH=src python -m scripts.upgrade
+
+# 4. 重启后端（用户自行操作）
+# uvicorn docspace.main:app --port 54930
+
+# 5. 重建前端（用户自行操作）
+cd web && npm run build  # 或 npm run dev 热更新
+```
+
+
 ### 2.3 配置项（全部 `DOCSPACE_` 前缀，读 `.env`）
 
 | 环境变量 | 默认值 | 说明 |
@@ -140,6 +244,15 @@ docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据
 | `DOCSPACE_VIEWS_DIR` | .views | 可读视图文件目录 |
 | `DOCSPACE_ADMIN_SECRET` | dev 默认值 | 管理后台 JWT 签名密钥，**生产必须覆盖** |
 | `DOCSPACE_VISION_BASE_URL` / `_API_KEY` / `_MODEL` | 空 / 空 / qwen-vl-max | describe 视觉 API（OpenAI 兼容端点，不配置则 describe 返回降级提示） |
+| `DOCSPACE_LLM_BASE_URL` | （空） | LLM 文本模型 API 端点；留空则复用 `DOCSPACE_VISION_BASE_URL` |
+| `DOCSPACE_LLM_API_KEY` | （空） | LLM 文本模型 API Key；留空则复用 `DOCSPACE_VISION_API_KEY` |
+| `DOCSPACE_LLM_MODEL` | qwen-plus | LLM 文本模型名（用于资质库归集文本判断） |
+| `DOCSPACE_PUBLIC_BASE_URL` | http://127.0.0.1:8000 | 资源访问通道（`/assets/` 签名 URL）的对外基础地址 |
+| `DOCSPACE_MAX_READ_LINES` | 1000 | MCP `read` 工具单次返回行数硬上限 |
+| `DOCSPACE_MAX_SEARCH_RESULTS` | 50 | MCP `search` 工具单次返回命中数硬上限 |
+| `DOCSPACE_MAX_RETURN_BYTES` | 524288 | MCP 工具返回体积兜底（超限截断最大字段，512KB） |
+| `DOCSPACE_QUALIFICATION_RECHECK_MODE` | ocr | 资质归集多图页复核模式：`ocr`（默认，OCR 逐图识别）/ `vlm`（VLM 逐图判断）/ `off`（旧逻辑取最大图） |
+
 
 ---
 
@@ -188,6 +301,23 @@ docker compose exec docspace python -m scripts.upgrade
 | R3 OCR 文字层 | 上传全自动本地 OCR（RapidOCR 秒级免费）+ VLM 按需深度解析（describe/资质/手动） | ✅ |
 
 **MCP 工具（10）**：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc` / `get_images` / `collect_qualifications`
+
+
+### 本轮新增功能与 Bug 修复（2026-08-19）
+
+| 改动 | 类型 | 说明 |
+|---|---|---|
+| 资质归集复核模式 | 新功能 | `config.py` 新增 `qualification_recheck_mode` 配置项（ocr/vlm/off），控制多图页逐图复核方式；Settings.vue 新增复核模式卡片（radio 单选）；admin.py settings 接口读写。单图页不受影响 |
+| 停止归集 API | 新功能 | `POST /qualifications/recollect/stop` 端点 + worker 循环检查 `_stop` 标志，支持中途取消正在进行的异步归集任务 |
+| 异步归集进度跟踪 | 新功能 | `get_collect_status` / `recollect_async` / `stop_recollect` / `_recollect_worker` 函数实现；前端 3 秒轮询进度条显示 |
+| VLM 缓存键修复 | Bug 修复 | `judge_qualification` 的 VisionCache 缓存键缺少 `asset_index` 维度——同页多张图共用缓存键导致白图误判为资质。已修复：prompt_hash 嵌入 asset_index 区分同页多图；已清理 1127 条污染缓存 |
+| sync_qualifications update 修复 | Bug 修复 | update 路径未更新 `r.asset_index`，导致重新归集无法修正旧脏数据。已修复 |
+| 异步归集 wiki 刷新 | Bug 修复 | `_recollect_worker` 完成后未调用 `refresh_wiki_category_pages`。已修复 |
+| wiki 文档下载 404 修复 | Bug 修复 | wiki 文档（`_wiki/资质库/*.md`）只有 ReadableView 无源文件，下载 404。已修复：download 端点增加 fallback 从 ReadableView 拼接 |
+| 前端图片预览 z-index 修复 | Bug 修复 | el-image 预览层被 el-table/el-card 层叠上下文覆盖。已修复：Qualifications.vue + Docs.vue 加 `preview-teleported` |
+| LLM 模型切换 | 配置调整 | `.env` 中 `DOCSPACE_LLM_MODEL` 从 `qwen-plus` 改为 `deepseek-v4-flash` |
+| get_collect_status 补充 | 缺失补全 | `admin.py` 引用了 `recollect_async` 和 `get_collect_status` 但 qualifications.py 未实现（上一轮遗漏）。已补充完整实现 |
+
 
 ## 待优化项
 

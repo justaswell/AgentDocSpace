@@ -46,7 +46,7 @@
         <template #default="{ data }">
           <div v-if="data.doc" class="doc-node">
             <!-- M10：图片格式文档行内缩略图（点击打开预览面板） -->
-            <el-image v-if="data.doc.thumb_url" :src="data.doc.thumb_url"
+            <el-image v-if="data.doc.thumb_url" :src="assetUrl(data.doc.thumb_url)"
                       fit="cover" class="doc-thumb" @click.stop="preview(data.doc)" />
             <span class="doc-name">{{ data.doc.path }}</span>
             <el-tag size="small" :type="data.doc.status === 'ready' ? 'success' : 'info'">
@@ -130,7 +130,7 @@
         <!-- 图片格式文档：原图 + 转述文本视图 -->
         <template v-if="previewIsImageDoc">
           <div class="preview-grid">
-            <img v-if="previewAssets.length" :src="previewAssets[0].url" class="preview-img" alt="原图" />
+            <img v-if="previewAssets.length" :src="assetUrl(previewAssets[0].url)" class="preview-img" alt="原图" />
             <el-empty v-else description="无图片资源" :image-size="60" />
           </div>
           <div class="preview-text">
@@ -142,8 +142,8 @@
         <template v-else>
           <div v-if="previewAssets.length" class="preview-grid">
             <div v-for="a in previewAssets" :key="a.index" class="thumb-cell">
-              <el-image :src="a.url" :preview-src-list="previewSrcList" :initial-index="a.index - 1"
-                        fit="contain" class="thumb-img" />
+              <el-image :src="assetUrl(a.url)" :preview-src-list="previewSrcList" :initial-index="a.index - 1"
+                        preview-teleported fit="contain" class="thumb-img" />
               <div class="thumb-meta">#{{ a.index }} · {{ a.format }} · {{ fmtBytes(a.size_bytes) }}</div>
             </div>
           </div>
@@ -157,7 +157,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import api from '../api'
+import api, { assetUrl } from '../api'
 import { DEFAULT_CATEGORIES, DEFAULT_EXTRACTION, PROMPT_TEMPLATE } from './wikiPrompt'
 
 const depts = ref([])
@@ -170,7 +170,8 @@ const treeRef = ref(null)
 const checkedDocIds = ref([])
 const checkedDocs = computed(() => docs.value.filter((d) => checkedDocIds.value.includes(d.id)))
 const anyProcessing = computed(() => docs.value.some((d) => d.status === 'processing'))
-let pollTimer = null
+let fastPollTimer = null   // 3s fast polling (processing docs)
+let slowPollTimer = null   // 10s slow polling (idle auto-refresh)
 
 function onCheck() {
   checkedDocIds.value = (treeRef.value?.getCheckedNodes() || [])
@@ -237,13 +238,29 @@ async function clearDept() {
   load()
 }
 
-function schedulePoll() {
-  if (pollTimer) return
-  pollTimer = setInterval(() => { load() }, 3000)
+function scheduleFastPoll() {
+  if (fastPollTimer) return
+  stopSlowPoll()
+  fastPollTimer = setInterval(() => { load() }, 3000)
 }
 
-function stopPoll() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+function stopFastPoll() {
+  if (fastPollTimer) { clearInterval(fastPollTimer); fastPollTimer = null }
+}
+
+function scheduleSlowPoll() {
+  if (slowPollTimer) return
+  stopFastPoll()
+  slowPollTimer = setInterval(() => { load() }, 10000)
+}
+
+function stopSlowPoll() {
+  if (slowPollTimer) { clearInterval(slowPollTimer); slowPollTimer = null }
+}
+
+function stopAllPoll() {
+  stopFastPoll()
+  stopSlowPoll()
 }
 
 // ---- llmwiki《WIKI》弹窗 ----
@@ -329,8 +346,8 @@ async function load() {
   depts.value = deptRows
   onCheck()  // 数据刷新后同步勾选状态（load 可能删除了文档）
   // R2 改动 11：有 processing 行时 3s 轮询，全部非 processing 停止
-  if (anyProcessing.value) schedulePoll()
-  else stopPoll()
+  if (anyProcessing.value) scheduleFastPoll()
+  else scheduleSlowPoll()
 }
 
 function search() {
@@ -385,7 +402,7 @@ const previewLoading = ref(false)
 const previewIsImageDoc = ref(false)
 const previewAssets = ref([])
 const previewText = ref('')
-const previewSrcList = computed(() => previewAssets.value.map((a) => a.url))
+const previewSrcList = computed(() => previewAssets.value.map((a) => assetUrl(a.url)))
 
 async function preview(doc) {
   previewVisible.value = true
@@ -479,7 +496,7 @@ async function download(row) {
 }
 
 onMounted(load)
-onBeforeUnmount(stopPoll)
+onBeforeUnmount(stopAllPoll)
 </script>
 
 <style scoped>

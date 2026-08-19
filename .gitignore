@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+*.bak
+.server.log
 .env
 .local_storage/
 .views/

@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import api from '../api'
 
 const cards = ref([
@@ -43,6 +43,7 @@ const cards = ref([
   { label: '存储用量', value: '0 B' },
 ])
 const actions = ref([])
+const pollTimer = ref(null)
 
 function fmtBytes(b) {
   if (!b) return '0 B'
@@ -58,7 +59,7 @@ function actionText(a) {
   return `${map[a.action] || a.action} ${a.detail || ''}`
 }
 
-onMounted(async () => {
+async function load() {
   const { data } = await api.get('/dashboard')
   cards.value = [
     { label: '文档总数', value: data.documents },
@@ -68,6 +69,14 @@ onMounted(async () => {
   ]
   const { data: audit } = await api.get('/audit?limit=8')
   actions.value = audit
+}
+
+onMounted(() => {
+  load()
+  pollTimer.value = setInterval(load, 10000)
+})
+onBeforeUnmount(() => {
+  if (pollTimer.value) clearInterval(pollTimer.value)
 })
 </script>
 

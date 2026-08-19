@@ -9,8 +9,12 @@
         <el-input v-model="filters.keyword" placeholder="名称关键词" clearable style="width: 180px"
                   @keyup.enter="load()" />
         <el-checkbox v-model="filters.expiredOnly" @change="load()">仅看已过期</el-checkbox>
+        <el-select v-model="recollectDept" clearable placeholder="归集部门（默认全部）"
+                   style="width: 160px">
+          <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
+        </el-select>
         <el-button type="primary" @click="showUpload = true">手动上传资质</el-button>
-        <el-button @click="showMembers = true">成员管理</el-button>
+        <el-button @click="openMembers()">成员管理</el-button>
         <el-button @click="recollect()">重新归集</el-button>
       </div>
       <el-table :data="items" v-loading="loading">
@@ -120,6 +124,8 @@ const uploadFile = ref(null)
 const uploadForm = reactive({ name: '', category: '营业执照', domain: '', org: '', valid_until: null })
 const showMembers = ref(false)
 const members = ref([])
+const depts = ref([])
+const recollectDept = ref('')
 
 async function load() {
   loading.value = true
@@ -139,8 +145,10 @@ async function remove(row) {
   load()
 }
 async function recollect() {
-  await ElMessageBox.confirm('重新归集会对可见部门文档重新跑资质判断，耗时视文档量而定。继续？', '提示')
-  await api.post('/qualifications/recollect', {})
+  const scope = recollectDept.value ? `部门「${recollectDept.value}」` : '全部可见部门'
+  await ElMessageBox.confirm(`重新归集会对${scope}的 ready 文档重新跑资质判断（逐页 LLM，耗时视文档量而定）。继续？`, '提示')
+  const body = recollectDept.value ? { department: recollectDept.value } : {}
+  await api.post('/qualifications/recollect', body)
   ElMessage.success('归集完成')
   load()
 }
@@ -178,13 +186,24 @@ async function loadMembers() {
   const { data } = await api.get('/qualifications/members')
   members.value = data.members || []
 }
+function openMembers() {
+  loadMembers()  // 打开弹窗即拉取成员列表（此前首次打开为空表）
+  showMembers.value = true
+}
+async function loadDepts() {
+  const { data } = await api.get('/departments')
+  depts.value = Array.isArray(data) ? data : (data.items || [])
+}
 async function toggleMember(row, val) {
   if (val) await api.post('/qualifications/members', { user_id: row.id })
   else await api.delete(`/qualifications/members/${row.id}`)
   ElMessage.success(val ? '已授权' : '已移除授权')
   loadMembers()
 }
-onMounted(load)
+onMounted(() => {
+  load()
+  loadDepts()
+})
 </script>
 
 <style scoped>

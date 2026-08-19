@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     #   vlm  - use VLM to judge each asset image directly (accurate but expensive)
     #   off  - legacy behavior, pick largest asset per page without per-image check
     qualification_recheck_mode: str = "ocr"
+    # VLM fallback: when True, fall back to VLM for pages where OCR/LLM yielded
+    # no result. Default False = skip (no VLM calls during qualification collect).
+    # Also applies to manual upload pre-fill and single-asset page fallback.
+    qualification_vlm_fallback: bool = False
 
 
 settings = Settings()

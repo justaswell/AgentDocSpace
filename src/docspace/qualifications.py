@@ -57,6 +57,7 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
     from docspace.vision import judge_qualification, judge_qualification_text
 
     mode = getattr(settings, "qualification_recheck_mode", "ocr")
+    vlm_fallback = getattr(settings, "qualification_vlm_fallback", False)
     assets = _page_assets(session, doc, page)
 
     # --- Step 1: page-level text LLM ---
@@ -70,8 +71,8 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
 
     # --- No assets or single asset: legacy path ---
     if len(assets) <= 1:
-        if not text.strip() or llm_failed or not entries or \
-                any(e.get("confidence") == "low" for e in entries):
+        if vlm_fallback and (not text.strip() or llm_failed or not entries or \
+                any(e.get("confidence") == "low" for e in entries)):
             img = _page_judge_image(session, doc, page)
             if img is not None:
                 try:
@@ -112,16 +113,16 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
                         session, doc.tenant_id, doc.id, page, ocr_text_str)
                 except Exception:
                     img_entries = []
-            # OCR empty or no result -> VLM fallback for this single image
-            if not ocr_text_str.strip() or not img_entries:
+            # OCR empty or no result -> VLM fallback (only if enabled)
+            if vlm_fallback and (not ocr_text_str.strip() or not img_entries):
                 try:
                     img_entries = judge_qualification(
                         session, doc.tenant_id, doc.id, page, img_bytes, mime,
                         asset_index=idx)
                 except Exception:
                     img_entries = []
-        elif mode == "vlm":
-            # direct VLM judgment per image
+        elif mode == "vlm" and vlm_fallback:
+            # direct VLM judgment per image (only if VLM fallback enabled)
             try:
                 img_entries = judge_qualification(
                     session, doc.tenant_id, doc.id, page, img_bytes, mime,
@@ -160,10 +161,12 @@ def parse_image_qualification(image_bytes: bytes, mime: str) -> dict:
         except Exception:
             entries = []
     if not entries:
-        try:
-            entries = judge_qualification(None, 0, 0, 0, image_bytes, mime)
-        except Exception:
-            entries = []
+        from docspace.config import settings as _cfg
+        if getattr(_cfg, "qualification_vlm_fallback", False):
+            try:
+                entries = judge_qualification(None, 0, 0, 0, image_bytes, mime)
+            except Exception:
+                entries = []
     if not entries:
         return {}
     e = entries[0]

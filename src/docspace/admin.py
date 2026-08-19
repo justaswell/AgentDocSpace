@@ -951,7 +951,8 @@ def get_settings(payload: dict = Depends(_auth_header)):
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
-            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr")}
+            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
+            "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
 
 
 @router.put("/settings")
@@ -972,6 +973,8 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
         val = body["qualification_recheck_mode"]
         if val in ("ocr", "vlm", "off"):
             settings.qualification_recheck_mode = val
+    if "qualification_vlm_fallback" in body:
+        settings.qualification_vlm_fallback = bool(body["qualification_vlm_fallback"])
     return {"vision_base_url": settings.vision_base_url,
             "vision_model": settings.vision_model,
             "vision_api_key_set": bool(settings.vision_api_key),
@@ -979,7 +982,8 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
-            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr")}
+            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
+            "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
 
 
 @router.post("/settings/test")

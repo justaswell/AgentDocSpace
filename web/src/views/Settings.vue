@@ -74,6 +74,12 @@
             <el-radio value="off">关闭（旧逻辑）</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="VLM 兜底">
+          <el-switch v-model="form.qualification_vlm_fallback" />
+          <span style="margin-left: 8px; font-size: 13px; color: #909399">
+            开启后，OCR/LLM 判断无结果时兜底调用 VLM（费钱）；关闭则直接跳过
+          </span>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="save">保存配置</el-button>
         </el-form-item>
@@ -106,6 +112,7 @@ const form = reactive({
   llm_api_key_set: false,
   text_model: '',
   qualification_recheck_mode: 'ocr',
+  qualification_vlm_fallback: false,
 })
 
 const testingVlm = ref(false)
@@ -134,6 +141,7 @@ async function save() {
   if (form.vision_api_key) body.vision_api_key = form.vision_api_key
   if (form.llm_api_key) body.llm_api_key = form.llm_api_key
   if (form.qualification_recheck_mode) body.qualification_recheck_mode = form.qualification_recheck_mode
+  body.qualification_vlm_fallback = form.qualification_vlm_fallback
   const { data } = await api.put('/settings', body)
   form.vision_api_key_set = data.vision_api_key_set
   form.llm_api_key_set = data.llm_api_key_set

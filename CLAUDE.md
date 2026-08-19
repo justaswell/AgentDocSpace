@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-面向 agent 的云端文档空间：多租户文档仓库 + MCP 服务（8 个工具）+ 管理后台。后端 Python（FastAPI + SQLAlchemy + MySQL + MinIO），前端 `web/`（Vite + Vue3 + Element Plus）。**项目语言为中文**：README、注释、报错文案均保持中文。
+面向 agent 的云端文档空间：多租户文档仓库 + MCP 服务（10 个工具）+ 管理后台。后端 Python（FastAPI + SQLAlchemy + MySQL + MinIO），前端 `web/`（Vite + Vue3 + Element Plus）。**项目语言为中文**：README、注释、报错文案均保持中文。
 
 ## 常用命令
 
@@ -64,7 +64,7 @@ Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 
 - `collect_qualifications(...)`：可见部门文档 → 提取图片 → 逐张视觉判断（vision.judge_qualification，固定 prompt 复用 VisionCache）→ 结构化资质清单；同名称+机构跨文档合并去重（sources 记全部来源）；视觉未配置/判断失败跳过并 note。**清单关键信息来自视觉提炼非原文，须回读原文核实（P5 谨慎规则），清单标注来源文档路径供复核**。
 
 ### MCP 服务（mcp_server.py）
-FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True`。8 个工具：list/stat/read/search/describe/find_qa/record_qa/write_doc，全部同步函数。write_doc 是知识库写回专用通道（仅允许 `_wiki/` 前缀路径，原始 md/txt 不可覆盖；新建/覆盖同 path 时 doc_id 不变，服务层带 ok/denied/failed 审计）。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
+FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True`。10 个工具：list/stat/read/search/describe/find_qa/record_qa/write_doc/get_images/collect_qualifications，全部同步函数。write_doc 是知识库写回专用通道（仅允许 `_wiki/` 前缀路径，原始 md/txt 不可覆盖；新建/覆盖同 path 时 doc_id 不变，服务层带 ok/denied/failed 审计）。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
 
 ### 管理后台（admin.py / admin_auth.py / audit.py）
 - 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 仅存哈希（security.hash_api_key），生成时明文只返回一次。

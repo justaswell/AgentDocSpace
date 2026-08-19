@@ -1,3 +1,14 @@
+---
+AIGC:
+  ContentProducer: '001191110102MAD55U9H0F10002'
+  ContentPropagator: '001191110102MAD55U9H0F10002'
+  Label: '1'
+  ProduceID: '1f19ca3f-0a41-423e-9cb5-83f982e52d58'
+  PropagateID: '1f19ca3f-0a41-423e-9cb5-83f982e52d58'
+  ReservedCode1: '4f318b6e-ddb1-47a2-8fef-e348d28c2fd9'
+  ReservedCode2: '4f318b6e-ddb1-47a2-8fef-e348d28c2fd9'
+---
+
 # AgentDocSpace 云端文档空间
 
 面向 agent 工具的云端文档空间：文档在云端，agent 通过 MCP 用类 shell 方式（list/read/search）按需读取，管理后台（Vue3）负责人员、文档与审计。
@@ -168,6 +179,9 @@ docker compose up -d --build
 - MCP 端点：`http://<服务器>:8080/mcp`（Bearer API key）
 - MinIO 控制台：`http://<服务器>:9001`
 
+> **重要**：部署后务必在 `deploy/.env` 中将 `DOCSPACE_PUBLIC_BASE_URL` 设置为服务器对外可访问的地址（如 `http://your-server-ip:8080`）。
+> 图片签名 URL 从该地址生成，默认 `127.0.0.1` 会导致客户端获取不到图片。
+
 首次初始化（容器内）：
 
 ```bash
@@ -213,6 +227,7 @@ curl -s -X POST http://127.0.0.1:8080/mcp \
 - 旧数据不会丢失（MySQL/MinIO/views 数据在三个命名卷中，重建容器不丢数据）。
 - 如果 `.env` 有新增配置项（如 `DOCSPACE_LLM_MODEL`），需手动编辑 `deploy/.env` 追加（见下方配置项表）。
 - 前端会随镜像重建自动更新（nginx 托管的静态文件在 `web/dist/` 中，构建时打包进镜像）。
+- **`DOCSPACE_PUBLIC_BASE_URL` 务必改为服务器对外地址**：Cloud 部署后图片签名 URL 从该地址生成，默认 `http://127.0.0.1:8000` 会导致客户端获取不到图片。正确示例：`DOCSPACE_PUBLIC_BASE_URL=http://your-server-ip:8080`
 
 **调试环境（非 Docker）的增量更新**：
 
@@ -341,3 +356,5 @@ cd web && npm run build     # 前端构建（zip 进 dist）
 ---
 
 > 各里程碑的详细冒烟验证记录已移至 [docs/冒烟验证记录.md](docs/冒烟验证记录.md)。
+
+> AI生成

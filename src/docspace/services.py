@@ -186,17 +186,16 @@ def _append_ocr_paragraphs(doc: Document, images: list[tuple[int, str, bytes]],
         return pages
     page_text = {p: t for p, t in pages}
     for index, (page, f, img) in enumerate(images, 1):
+        ref = f'![图片{index}](#asset-{index} "{f}")'
         try:
             text = ocr_text(img)
         except Exception:
-            para = f"（本页图片 {index}（{f}）OCR 失败，可用 describe 查看原图）"
+            para = f"{ref}\n> OCR 失败，可用 describe 查看原图"
         else:
             if text.strip():
-                para = (f"（本页图片 {index}（{f}）OCR 提取——非原文，"
-                        f"关键信息请核对原图）\n{text}")
+                para = f"{ref}\n> OCR 提取——非原文，关键信息请核对原图\n{text}"
             else:
-                para = (f"（本页图片 {index}（{f}）OCR 未识别到文字，"
-                        "可用 describe 查看原图）")
+                para = f"{ref}\n> OCR 未识别到文字，可用 describe 查看原图"
         page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
     # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
     # 新页追加在末尾（视图行号架构不变：页间连续写入）
@@ -228,6 +227,8 @@ def _append_vlm_paragraphs(session: Session, doc: Document,
 
     单图转述失败或视觉未配置 → 段落标注跳过，不阻断文档文本（D8）。
     VisionCache 命中不重复调用 API（幂等）。
+    传递图片所在页的原文文本作为上下文，帮助 VLM 建立图片与文档的关联
+    （如产品图/截图/印章等与周围文字的对应关系）。
     """
     from docspace.vision import transcribe_image
 
@@ -235,22 +236,21 @@ def _append_vlm_paragraphs(session: Session, doc: Document,
         return pages
     page_text = {p: t for p, t in pages}
     for index, (page, f, img) in enumerate(images, 1):
+        ref = f'![图片{index}](#asset-{index} "{f}")'
+        context = page_text.get(page, "").strip()
         try:
             text = transcribe_image(session, doc, img,
-                                    _IMAGE_MIME.get(f, f"image/{f}"), page=index)
+                                    _IMAGE_MIME.get(f, f"image/{f}"),
+                                    page=index, context_text=context)
         except Exception:
             text = None
         if text is None:
             if _vision_configured():
-                marker = (f"（本页图片 {index}（{f}）转述失败——视觉 API 调用异常，"
-                          "可用 describe/get_images 查看原图）")
+                para = f"{ref}\n> 转述失败——视觉 API 调用异常，可用 describe/get_images 查看原图"
             else:
-                marker = (f"（本页图片 {index}（{f}）转述跳过——视觉 API 未配置，"
-                          "可用 describe/get_images 查看原图）")
-            para = marker
+                para = f"{ref}\n> 转述跳过——视觉 API 未配置，可用 describe/get_images 查看原图"
         else:
-            para = (f"（本页图片 {index}（{f}）转述——视觉模型解读，非原文，"
-                    f"关键信息请查看原图）\n{text}")
+            para = f"{ref}\n> 转述——视觉模型解读，非原文，关键信息请查看原图\n{text}"
         page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
     # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
     # 新页追加在末尾（视图行号架构不变：页间连续写入）
@@ -756,11 +756,17 @@ def read_doc(session: Session, user: UserContext, path: str,
         content = ""
         if view is not None:
             content = "\n".join(_read_view_lines(view_path, view.line_start, view.line_count))
+        assets = (session.query(DocumentAsset)
+                  .filter(DocumentAsset.document_id == doc.id)
+                  .order_by(DocumentAsset.index).all())
         return {
             "path": path, "page": page,
             "source_type": view.source_type if view else None,
             "confidence": view.confidence if view else None,
             "content": content,
+            "images": [{"index": a.index, "page": a.page, "format": a.format,
+                        "size_bytes": a.size_bytes,
+                        "url": sign_asset_url(a)} for a in assets],
         }
     total_lines = sum(v.line_count for v in views)
     start = offset or 0
@@ -770,9 +776,15 @@ def read_doc(session: Session, user: UserContext, path: str,
     truncated = count < requested
     lines = _read_view_lines(view_path, start, count)
     first = views[0]
+    assets = (session.query(DocumentAsset)
+              .filter(DocumentAsset.document_id == doc.id)
+              .order_by(DocumentAsset.index).all())
     result = {
         "path": path, "lines": lines, "total_lines": total_lines,
         "source_type": first.source_type, "confidence": first.confidence,
+        "images": [{"index": a.index, "page": a.page, "format": a.format,
+                    "size_bytes": a.size_bytes,
+                    "url": sign_asset_url(a)} for a in assets],
     }
     if truncated:
         # next_offset 仅在截断时返回（完整读取省略）；服务端计算续读起点，agent 免心算

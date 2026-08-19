@@ -396,9 +396,13 @@ def clear_department_docs(dep_id: int, payload: dict = Depends(_auth_header)):
 
 def _can_transcribe(session, doc: Document) -> bool:
     """手动解析可转述判定（R2 改动 11）：图片格式文档 pending 未转述恒可；
-    内嵌图格式须已登记资产（视为含图）且视图尚无转述段落；其余跳过。"""
-    from docspace.services import _IMAGE_FORMATS, _view_path
+    内嵌图格式须已登记资产（视为含图）且视图尚无转述段落；其余跳过。
 
+    R3 补丁：视觉 API 未配置时全部跳过（深度解析依赖 VLM 语义层）。"""
+    from docspace.services import _IMAGE_FORMATS, _view_path, _vision_configured
+
+    if not _vision_configured():
+        return False
     if doc.format in _IMAGE_FORMATS:
         return doc.status != "ready"  # ready 图片文档 = 已转述
     if doc.format not in ("pdf", "docx", "pptx", "xlsx", "doc", "ppt", "xls"):
@@ -480,7 +484,10 @@ def transcribe_docs(body: dict, payload: dict = Depends(_auth_header)):
         session.commit()
     if todo:
         _spawn_transcribe(todo)  # 无待转述文档时不启动线程
-    return {"processing": todo, "skipped": skipped}
+    from docspace.services import _vision_configured
+    note = ("视觉 API 未配置，无法执行深度解析"
+            if (skipped and not todo and not _vision_configured()) else None)
+    return {"processing": todo, "skipped": skipped, "note": note}
 
 
 @router.get("/docs/{doc_id}/download")

@@ -21,6 +21,9 @@ def _mock_llm(monkeypatch, answer):
     import docspace.vision as vision_mod
     settings.vision_base_url = "http://mock/llm"
     settings.vision_api_key = "mock-key"
+    settings.llm_base_url = ""
+    settings.llm_api_key = ""
+    settings.llm_model = ""
     settings.text_model = "qwen-turbo"
 
     def fake_post(*a, **kw):
@@ -71,6 +74,7 @@ def test_vlm_fallback_used_when_ocr_empty(tmp_path, monkeypatch):
     import docspace.vision as vision_mod
     settings.vision_base_url = "http://mock/vlm"
     settings.vision_api_key = "mock-key"
+    settings.qualification_vlm_fallback = True
     monkeypatch.setattr(vision_mod, "judge_qualification",
                         lambda *a, **kw: [{"is_qualification": True, "category": "许可证",
                                            "domain": "", "name": "安全生产许可证",

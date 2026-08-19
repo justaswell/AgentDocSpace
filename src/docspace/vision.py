@@ -16,10 +16,21 @@ IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
 VISION_NOTE = "视觉模型解读，非原文；金额/日期/条款等关键信息请 describe 复核或核对原图"
 
 # M10 D3 固定转述 prompt（VisionCache key 的一部分，勿改格式——改动会使缓存失效）
+# context_text 非空时拼接上下文段落，帮助 VLM 建立图片与周围文本的关联
 TRANSCRIBE_PROMPT = (
     "你是文档内容转述助手。这是文档《{path}》的图片内容。请输出：\n"
     "1. 图中全部可见文字（逐行/逐段原样输出）\n"
     "2. 图像内容结构化描述（对象/场景/图表/数据/表格）\n"
+    "3. 不确定的内容标注「待核实」，禁止编造"
+)
+TRANSCRIBE_PROMPT_WITH_CONTEXT = (
+    "你是文档内容转述助手。这是文档《{path}》中的图片。"
+    "如下是图片周围的文本信息，供辅助理解使用（非图片内容，切勿混淆）：\n"
+    "---\n{context}\n---\n"
+    "请基于图片本身内容输出：\n"
+    "1. 图中全部可见文字（逐行/逐段原样输出）\n"
+    "2. 图像内容结构化描述（对象/场景/图表/数据/表格），"
+    "可结合上下文文本判断图片在文档中的角色（如产品图/截图/印章/流程图等）\n"
     "3. 不确定的内容标注「待核实」，禁止编造"
 )
 
@@ -231,13 +242,17 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
 
 
 def transcribe_image(session, doc, image_bytes: bytes, mime: str,
-                     page: int = 1) -> str | None:
+                     page: int = 1, context_text: str = "") -> str | None:
     """图片级 VLM 转述（M10 D3）：固定 prompt（TRANSCRIBE_PROMPT），
     结果按 (tenant, doc, page, prompt_hash) 复用 VisionCache——重复上传/重建
     命中缓存，不重复烧 API。
 
     图片文档固定 page=1（gif/tiff 多帧仅转述首帧、仅登记单资产——多帧
     支持留后续）；内嵌图 page=图片序号（与 extract_images 资产 index 一致）。
+
+    context_text：图片周围文本（如所在页的原文片段），非空时使用增强 prompt，
+    帮助 VLM 建立图片与文档上下文的关联（如产品图与产品描述的对应关系）。
+    上下文改变会改变 prompt_hash，自动生成新缓存条目。
 
     返回值语义（调用方据此降级）：
     - 视觉 API 未配置 → None（纯图文档保持 pending / 内嵌图段落标注跳过）
@@ -247,7 +262,12 @@ def transcribe_image(session, doc, image_bytes: bytes, mime: str,
     """
     if not settings.vision_api_key or not settings.vision_base_url:
         return None
-    prompt = TRANSCRIBE_PROMPT.format(path=doc.original_name or doc.path)
+    if context_text.strip():
+        prompt = TRANSCRIBE_PROMPT_WITH_CONTEXT.format(
+            path=doc.original_name or doc.path,
+            context=context_text[:2000])
+    else:
+        prompt = TRANSCRIBE_PROMPT.format(path=doc.original_name or doc.path)
     prompt_hash = _prompt_hash(prompt)
     cached = (session.query(VisionCache)
               .filter(VisionCache.tenant_id == doc.tenant_id,

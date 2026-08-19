@@ -30,7 +30,9 @@
           <template #reference><el-button type="danger" plain :disabled="uploading">批量删除（{{ checkedDocs.length }}）</el-button></template>
         </el-popconfirm>
         <el-button v-if="checkedDocs.length" type="warning" plain
-                   :disabled="uploading || anyProcessing" @click="batchTranscribe">
+                   :disabled="uploading || anyProcessing || !visionConfigured"
+                   :title="!visionConfigured ? '请先在系统设置中配置视觉 API' : ''"
+                   @click="batchTranscribe">
           深度解析（{{ checkedDocs.length }}）
         </el-button>
         <!-- R2 改动 11：一键清空当前筛选部门（强确认防误删） -->
@@ -164,6 +166,7 @@ const depts = ref([])
 const dept = ref('')
 const docs = ref([])
 const keyword = ref('')
+const visionConfigured = ref(null)  // null=未加载；true/false=已加载
 
 // ---- R2 改动 11：多选批量操作 + processing 轮询 ----
 const treeRef = ref(null)
@@ -200,7 +203,8 @@ function toggleSelectAll() {
 }
 
 function canTranscribe(doc) {
-  return doc.status === 'pending' && (IMAGE_DOC_FORMATS.has(doc.format) || doc.has_assets)
+  return visionConfigured.value === true && doc.status === 'pending'
+    && (IMAGE_DOC_FORMATS.has(doc.format) || doc.has_assets)
 }
 
 async function transcribeOne(doc) {
@@ -211,7 +215,9 @@ async function transcribeOne(doc) {
 
 async function batchTranscribe() {
   const { data } = await api.post('/docs/transcribe', { doc_ids: checkedDocIds.value })
-  if (data.skipped && data.skipped.length) {
+  if (data.note) {
+    ElMessage.warning(data.note)
+  } else if (data.skipped && data.skipped.length) {
     ElMessage.warning(`已跳过 ${data.skipped.length} 个无图片内容的文档`)
   } else {
     ElMessage.success(`已提交 ${data.processing?.length || 0} 个文档深度解析，完成后自动就绪`)
@@ -495,7 +501,13 @@ async function download(row) {
   ElMessage.success('已开始下载')
 }
 
-onMounted(load)
+onMounted(async () => {
+  try {
+    const { data } = await api.get('/settings')
+    visionConfigured.value = data.vision_api_key_set
+  } catch { /* ignore */ }
+  load()
+})
 onBeforeUnmount(stopAllPoll)
 </script>
 

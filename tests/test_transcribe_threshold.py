@@ -150,7 +150,7 @@ async def test_deep_parse_processing_to_ready(seeded, monkeypatch):
         r = await c.post("/api/admin/docs/transcribe",
                          json={"doc_ids": ids}, headers=_h(t))
         assert r.status_code == 200
-        assert r.json() == {"processing": ids, "skipped": []}
+        assert r.json() == {"processing": ids, "skipped": [], "note": None}
         st = _statuses("m1.png", "m2.png", "m3.png")
         assert all(v == "ready" for v in st.values())
 
@@ -165,7 +165,7 @@ async def test_deep_parse_idempotent(seeded, monkeypatch):
         monkeypatch.setattr(admin_mod, "_spawn_transcribe", lambda ids: None)
         r1 = await c.post("/api/admin/docs/transcribe",
                           json={"doc_ids": [i1]}, headers=_h(t))
-        assert r1.json() == {"processing": [i1], "skipped": []}
+        assert r1.json() == {"processing": [i1], "skipped": [], "note": None}
         # 完成深度解析后：ready → 再提交 → skipped（只转未转述）
         with session_scope() as s:
             from docspace.services import transcribe_document
@@ -174,7 +174,7 @@ async def test_deep_parse_idempotent(seeded, monkeypatch):
             s.commit()
         r3 = await c.post("/api/admin/docs/transcribe",
                           json={"doc_ids": [i1]}, headers=_h(t))
-        assert r3.json() == {"processing": [], "skipped": [i1]}
+        assert r3.json() == {"processing": [], "skipped": [i1], "note": None}
         assert vlm["n"] == 1  # 全程只调用一次 VLM（幂等）
 
 
@@ -195,7 +195,7 @@ async def test_deep_parse_skip_no_assets(seeded, monkeypatch):
         r = await c.post("/api/admin/docs/transcribe",
                          json={"doc_ids": [pid]}, headers=_h(t))
         assert r.status_code == 200
-        assert r.json() == {"processing": [], "skipped": [pid]}
+        assert r.json() == {"processing": [], "skipped": [pid], "note": None}
         assert vlm["n"] == 0
 
 

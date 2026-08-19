@@ -230,8 +230,8 @@ def _doc_pages_text(session: Session, doc: Document) -> list[tuple[int, str]]:
 def sync_qualifications(session: Session, doc: Document) -> dict:
     """单文档资质归集同步：逐页判断 → 以 (page, seq) 为键同步 qualifications。
 
-    规则：同键 active 记录更新机器字段；同键 deleted 记录重新归集时复活（collect 类型）；
-    未命中键的 active collect 记录置 deleted；manual 记录不触碰。
+    规则：同键 active 记录更新机器字段；同键 deleted 记录不复活（collect 类型，
+    人工删除尊重）；未命中键的 active collect 记录置 deleted；manual 记录不触碰。
     资质库部门文档（手动上传资质）跳过（避免二次归集冲突）。"""
     if doc.department_id is not None:
         dept = session.query(Department).filter(Department.id == doc.department_id).first()
@@ -270,7 +270,7 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
         if key in by_key:
             r = by_key[key]
             if r.status == "deleted":
-                r.status = "active"  # revive on re-collect
+                continue  # 人工删除不复活（collect 类型）
             r.name, r.category, r.domain, r.org, r.valid_until = \
                 name, category, domain, org, valid
             r.asset_index = asset_idx

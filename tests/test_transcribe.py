@@ -139,12 +139,12 @@ def test_t3_pdf_embedded_ocr_paragraph(seeded, monkeypatch):
         assert doc.status == "ready"
     # read(第 1 页) 含 OCR 段落（图在第 1 页）
     r = _read(seeded, "技术部/带图.pdf", page=1)
-    assert "本页图片 1" in r["content"]
+    assert "![图片1]" in r["content"]
     assert "ISO-9001-XYZ" in r["content"]
     assert "OCR 提取" in r["content"]
     # read(第 2 页) 无 OCR 段落
     r2 = _read(seeded, "技术部/带图.pdf", page=2)
-    assert "本页图片" not in r2["content"]
+    assert "![图片" not in r2["content"]
     # search 命中图内文字（证书编号）
     matches = _search(seeded, "ISO-9001-XYZ")
     assert len(matches) == 1

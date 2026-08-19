@@ -115,7 +115,7 @@ async def test_deep_parse_appends_vlm(seeded, monkeypatch):
         r = await c.post("/api/admin/docs/transcribe",
                          json={"doc_ids": [img_id]}, headers=_h(t))
         assert r.status_code == 200
-        assert r.json() == {"processing": [img_id], "skipped": []}
+        assert r.json() == {"processing": [img_id], "skipped": [], "note": None}
         assert calls["n"] == 1  # VLM 调用一次
     from docspace.services import _view_path
     content = _view_path(img_id).read_text(encoding="utf-8")
@@ -142,7 +142,7 @@ async def test_deep_parse_idempotent(seeded, monkeypatch):
         r = await c.post("/api/admin/docs/transcribe",
                          json={"doc_ids": [img_id]}, headers=_h(t))
         assert r.status_code == 200
-        assert r.json() == {"processing": [], "skipped": [img_id]}
+        assert r.json() == {"processing": [], "skipped": [img_id], "note": None}
     assert calls["n"] == 1  # 未重复调 API
 
 
@@ -158,5 +158,5 @@ async def test_deep_parse_skip_no_assets(seeded, monkeypatch):
         r = await c.post("/api/admin/docs/transcribe",
                          json={"doc_ids": [md_id]}, headers=_h(t))
         assert r.status_code == 200
-        assert r.json() == {"processing": [], "skipped": [md_id]}
+        assert r.json() == {"processing": [], "skipped": [md_id], "note": None}
     assert calls["n"] == 0

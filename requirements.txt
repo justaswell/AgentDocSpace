@@ -18,5 +18,8 @@ mammoth>=1.6
 python-pptx>=0.6
 openpyxl>=3.1
 # R3 OCR 文字层：RapidOCR（ONNX Runtime CPU；模型随 wheel 分发 ~100MB）
-rapidocr_onnxruntime>=1.2
+# 版本锁定：保证本地 WSL 与云服务器 Docker 构建出的 OCR 模型一致
+# （1.2.3 内置 ch_PP-OCRv3 det/rec + cls 三模型；onnxruntime 对齐本地已验证版本）
+rapidocr_onnxruntime==1.2.3
+onnxruntime==1.29.0
 # LibreOffice（老 .doc/.ppt/.xls 转换）为系统依赖，安装见 README

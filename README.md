@@ -3,10 +3,10 @@ AIGC:
   ContentProducer: '001191110102MAD55U9H0F10002'
   ContentPropagator: '001191110102MAD55U9H0F10002'
   Label: '1'
-  ProduceID: '1f19ca3f-0a41-423e-9cb5-83f982e52d58'
-  PropagateID: '1f19ca3f-0a41-423e-9cb5-83f982e52d58'
-  ReservedCode1: '4f318b6e-ddb1-47a2-8fef-e348d28c2fd9'
-  ReservedCode2: '4f318b6e-ddb1-47a2-8fef-e348d28c2fd9'
+  ProduceID: '88e4f558-5d0a-47b8-96fe-e58d92e64f86'
+  PropagateID: '88e4f558-5d0a-47b8-96fe-e58d92e64f86'
+  ReservedCode1: '357e31cc-11ad-4fe4-8d2d-873091a78306'
+  ReservedCode2: '357e31cc-11ad-4fe4-8d2d-873091a78306'
 ---
 
 # AgentDocSpace 云端文档空间
@@ -119,7 +119,8 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 | ripgrep | latest | 全文搜索（系统依赖） |
 | poppler-utils | latest | PDF 页渲染（系统依赖） |
 | LibreOffice | latest | doc/ppt/xls 老格式转换（系统依赖） |
-| RapidOCR (ONNX Runtime) | 1.2+ | 本地 OCR（模型随 wheel 分发，约 100MB） |
+| RapidOCR (ONNX Runtime) | 1.2.3 | 本地 OCR（模型随 wheel 分发，约 100MB） |
+| onnxruntime | 1.29.0 | RapidOCR 推理运行时（与 RapidOCR 版本锁定，保证本地/云端一致） |
 
 > 调试模式下后端运行在端口 54930，前端 Vite 运行在端口 5173（`/api` 代理到后端）。用户自行启动前后端服务。
 
@@ -228,6 +229,35 @@ curl -s -X POST http://127.0.0.1:8080/mcp \
 - 如果 `.env` 有新增配置项（如 `DOCSPACE_LLM_MODEL`），需手动编辑 `deploy/.env` 追加（见下方配置项表）。
 - 前端会随镜像重建自动更新（nginx 托管的静态文件在 `web/dist/` 中，构建时打包进镜像）。
 - **`DOCSPACE_PUBLIC_BASE_URL` 务必改为服务器对外地址**：Cloud 部署后图片签名 URL 从该地址生成，默认 `http://127.0.0.1:8000` 会导致客户端获取不到图片。正确示例：`DOCSPACE_PUBLIC_BASE_URL=http://your-server-ip:8080`
+
+#### OCR 环境一致性核验
+
+项目 OCR 用本地 RapidOCR（模型不联网下载、随 pip 包分发，已锁定版本 `rapidocr_onnxruntime==1.2.3` + `onnxruntime==1.29.0`）。本地 WSL 与云服务器 Docker 是否为同一套 OCR，按三层对比：
+
+**1. 包版本**（最关键，模型随包走）
+```bash
+# 云服务器（容器内）
+docker exec <容器名> pip show rapidocr_onnxruntime onnxruntime
+# 本地 WSL
+.venv/bin/pip show rapidocr_onnxruntime onnxruntime
+```
+两侧都应显示 `rapidocr_onnxruntime 1.2.3`、`onnxruntime 1.29.0`。
+
+**2. 模型文件 md5**（排除同版本但文件损坏/被覆盖的极端情况）
+```bash
+# 云服务器
+docker exec <容器名> sh -c 'md5sum /usr/local/lib/python3.13/site-packages/rapidocr_onnxruntime/models/*.onnx'
+# 本地 WSL
+md5sum .venv/lib/python3.13/site-packages/rapidocr_onnxruntime/models/*.onnx
+```
+三个模型文件（`ch_PP-OCRv3_det` / `ch_PP-OCRv3_rec` / `ch_ppocr_mobile_v2.0_cls`）两侧 md5 应完全一致。本地基准值：
+- `ch_PP-OCRv3_det_infer.onnx` → `f3b6ff552124995842242f6dac1afde3`
+- `ch_PP-OCRv3_rec_infer.onnx` → `ed1abe13869a3a7a036c0b3819c6f642`
+- `ch_ppocr_mobile_v2.0_cls_infer.onnx` → `c99c6bfc2df6544427ad3c7c85feab36`
+
+**3. 业务代码一致**：确认容器内 `src/docspace/ocr.py`、`src/docspace/vision.py` 与本地一致（涉及 OCR/归集逻辑的改动需 `docker compose up -d --build` 重新构建镜像才会包含）。
+
+> 因 `requirements.txt` 已锁定版本，重建镜像后云服务器与本地默认装同一版本模型；若历史镜像构建于锁版本之前，按第 2 步 md5 比对可发现差异。
 
 **调试环境（非 Docker）的增量更新**：
 

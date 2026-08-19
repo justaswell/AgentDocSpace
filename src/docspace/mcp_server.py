@@ -202,6 +202,12 @@ def collect_qualifications(department: str | None = None, path: str | None = Non
     user = _user()
     with session_scope() as session:
         if refresh:
+            # refresh=true 重新归集：依赖 LLM 判断（OCR 内置，但逐页判断走 LLM），
+            # 先检查 LLM 可用性，不可用拒绝归集并说明原因，避免空跑
+            from docspace.vision import check_llm
+            llm = check_llm()
+            if not llm["ok"]:
+                return {"qualifications": [], "note": f"LLM 不可用，无法重新归集：{llm['error']}"}
             return services_refresh_qualifications(session, user, department, path)
         return services_list_qualifications(session, user, category, domain,
                                             department, path)

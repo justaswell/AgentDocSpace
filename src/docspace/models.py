@@ -153,6 +153,16 @@ class UsageSample(Base):
     mcp_calls: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class AppSetting(Base):
+    """后台配置持久化（M11）：键值对存储 VLM/LLM 等运行配置。
+    value 存字符串；保存时按目标字段类型转换回写 settings 对象。
+    updated_at 记录最近一次保存时间，便于排查配置来源。"""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
 class Qualification(Base):
     """资质库记录：机器归集（source_type=collect）与手动上传（manual）统一挂资质库部门。
     (document_id, page, seq) 唯一：collect 记录 page=源文档页、seq=该页输出下标；

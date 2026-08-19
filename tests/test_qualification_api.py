@@ -29,6 +29,16 @@ def test_qualification_list_empty(tmp_path):
     assert r.json() == {"items": [], "total": 0, "page": 1, "page_size": 10}
 
 
+def test_recollect_rejected_without_llm(tmp_path):
+    """LLM 未配置（conftest 默认清空）时重新归集被拒绝：400 + 原因，避免后台空跑。"""
+    init_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(get_engine())
+    c, h = _client()
+    r = c.post("/api/admin/qualifications/recollect", headers=h, json={})
+    assert r.status_code == 400
+    assert "LLM" in r.json()["detail"]
+
+
 def test_manual_upload(tmp_path, monkeypatch):
     import docspace.qualifications as qual_mod
     init_engine(f"sqlite:///{tmp_path}/t.db")
@@ -54,6 +64,7 @@ def test_manual_upload(tmp_path, monkeypatch):
 
 def test_delete_and_recollect(tmp_path, monkeypatch):
     import docspace.qualifications as qual_mod
+    import docspace.vision as vision_mod
     init_engine(f"sqlite:///{tmp_path}/t.db")
     Base.metadata.create_all(get_engine())
     monkeypatch.setattr(qual_mod, "judge_page",
@@ -61,6 +72,8 @@ def test_delete_and_recollect(tmp_path, monkeypatch):
                                                            "category": "许可证",
                                                            "domain": "安全", "name": "安全生产许可证",
                                                            "org": "", "valid_until": "", "confidence": "high"}])
+    # 重新归集前需 LLM 可用性检查通过（conftest 默认清空视觉/LLM 配置 → check_llm 必失败）
+    monkeypatch.setattr(vision_mod, "check_llm", lambda: {"ok": True, "error": None})
     c, h = _client()
     # 造一个 collect 记录（直接落库）
     with session_scope() as session:

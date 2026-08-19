@@ -25,6 +25,10 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
         from docspace.qualifications import start_qual_worker
+        # M11：启动时从 DB 加载后台保存的配置（DB 优先于环境变量），
+        # 使后台保存的 VLM/LLM 配置在重启后仍然生效
+        from docspace.settings_store import load_settings_from_db
+        load_settings_from_db()
         start_qual_worker()  # 资质自动归集后台线程（daemon，随进程退出）
         # MCP 子应用的 lifespan 需手动合并：其 session manager 依赖 run() 初始化
         async with raw_mcp_app.router.lifespan_context(raw_mcp_app):

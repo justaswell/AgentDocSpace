@@ -42,29 +42,39 @@ def _prompt_hash(prompt: str) -> str:
 QUALIFICATION_TEXT_PROMPT = (
     "以下是一份文档某一页的全文（可能含 OCR 提取文字，非原文）。"
     "判断这一页是否包含资质证明文件（营业执照、许可证、认证证书、其他资质证书等）"
-    "本身的表格/印章/编号内容——单纯文字提及证照不算。\n\n"
-    "严格规则（必须遵守）：\n"
-    "1. 必须是资质证书/执照/批文本身的内容（含编号、印章、有效期、发证机构等证照要素），"
-    "而非对资质的文字描述、文章叙述、新闻报道。\n"
-    "2. 招标文件/采购要求中「投标人需具备XXX资质」「需提供XXX证书」等资格要求条款，"
+    "本身的证照内容——单纯文字提及证照不算。\n\n"
+    "严格规则（必须同时满足才输出条目）：\n"
+    "1. 必须是资质证书/执照/批文本身的内容，而非对资质的文字描述、文章叙述、新闻报道。\n"
+    "2. 必须具备证照实体的信息健全性特征：至少包含「证书/执照名称 + 编号 + 发证机关/机构 + 有效期/日期」中的 3 项以上，"
+    "或呈现明显的证照表格排版（栏目式字段：名称/编号/机构/经营范围/有效期限等）。\n"
+    "3. 只有零散词汇（如单独出现「营业执照」「许可证」字样）而无完整证照要素，视为文字提及，不算。\n"
+    "4. 招标文件/采购要求中「投标人需具备XXX资质」「需提供XXX证书」等资格要求条款，"
     "属于要求而非资质本体，一律不算。\n"
-    "3. 知识库/档案文章中「公司通过了XXX认证」「荣获XXX称号」等叙述性描述，不算。\n"
-    "4. 单纯列出资质名称清单（无证书编号/印章/表格等证照要素），不算。\n\n"
+    "5. 知识库/档案文章中「公司通过了XXX认证」「荣获XXX称号」等叙述性描述，不算。\n"
+    "6. 单纯列出资质名称清单（无证书编号/印章/表格等证照要素），不算。\n"
+    "7. 身份证（含公民身份号码/居民身份证号码字段、姓名+身份证号排版）一律不算，不归集。\n\n"
     "输出 JSON 数组（该页可能多张，0..N 条），每条："
     '{{"is_qualification": bool, "category": "营业执照|许可证|认证证书|其他", '
     '"domain": "领域（如 安全生产/食品/建筑，不确定留空字符串）", '
     '"name": "资质名称（简短）", "org": "颁发机构（没有留空字符串）", '
-    '"valid_until": "有效期 YYYY-MM-DD（没有留空字符串）", "confidence": "high|low"}}。\n'
+    '"valid_until": "有效期 YYYY-MM-DD（没有留空字符串）", '
+    '"confidence": "high|low"}}。\n'
+    "confidence 判定：证照要素齐全（名称+编号+机构+有效期多数具备）→ high；"
+    "仅部分要素具备但形态清晰 → low。\n"
     "若都不是，输出空数组 []。\n"
     "以下是页面文字：\n{text}"
 )
 
 QUALIFICATION_PROMPT = (
     "判断这张图片是否属于资质证明文件（资质证书、营业执照、许可证、认证证书等）。"
+    "严格标准：必须是证书/执照/批文本身（含名称、编号、发证机关、有效期、印章/红章等"
+    "证照要素或明显证照排版）；单纯提及资质、文章插图、场景照片、流程图、身份证"
+    "（含公民身份号码/身份证号码字段、姓名+身份证号排版）一律不算，不归集。\n"
     '若是，仅输出 JSON 数组（一张图通常 1 条）：[{"is_qualification": true, '
     '"category": "营业执照|许可证|认证证书|其他", "domain": "领域（不确定留空）", '
     '"name": "资质名称（简短）", "org": "颁发机构（没有留空）", '
-    '"valid_until": "有效期 YYYY-MM-DD（没有留空）", "confidence": "high|low"}]。'
+    '"valid_until": "有效期 YYYY-MM-DD（没有留空）", '
+    '"confidence": "high|low"}]。要素齐全→high，仅部分具备→low。\n'
     '若不是，仅输出 JSON：{"is_qualification": false}'
 )
 
@@ -98,6 +108,29 @@ def _parse_json_array(answer: str) -> list[dict]:
             pass
     d = _parse_json_answer(answer)  # 裸对象兼容
     return [d] if d else []
+
+
+def _name_looks_like_id_card(entry: dict) -> bool:
+    """身份证识别：名称含「身份证」，或含「公民身份号码 / 居民身份证号码」字段。
+    身份证一律不归集（个人敏感证件，非企业资质）。"""
+    name = (entry.get("name") or "").strip().lower()
+    if "身份证" in name or "resident identity card" in name:
+        return True
+    text = "".join(str(entry.get(k) or "") for k in
+                   ("category", "domain", "org")).lower()
+    if "身份证" in text or "公民身份号码" in text or "身份证号码" in text:
+        return True
+    return False
+
+
+def _is_qualification_entry(entry: dict) -> bool:
+    """资质条目过滤：is_qualification 为真 且 confidence 非 low。
+    模型置信度低（结构缺失/形态存疑）一律不归集；身份证一律不归集。"""
+    if not entry.get("is_qualification"):
+        return False
+    if entry.get("confidence") == "low":
+        return False
+    return not _name_looks_like_id_card(entry)
 
 
 def _page_image_bytes(doc, page: int) -> tuple[bytes, str]:
@@ -171,6 +204,34 @@ def describe_page(session, user: UserContext, path: str, page: int, prompt: str)
             "cached": False, "note": VISION_NOTE}
 
 
+def check_llm() -> dict:
+    """资质判断 LLM 可用性检查：先查配置（llm 或 vision 兜底），再发轻量请求验证连通性。
+
+    返回 {"ok": bool, "error": str|None}；ok=False 时 error 为可读原因（未配置/网络失败/鉴权失败）。
+    重新归集/refresh 前调用，不可用则拒绝归集并说明原因（OCR 内置，但 LLM 需配置）。
+    """
+    api_key = settings.llm_api_key or settings.vision_api_key
+    base_url = (settings.llm_base_url or settings.vision_base_url).rstrip("/")
+    model = settings.llm_model or settings.text_model
+    if not api_key or not base_url:
+        return {"ok": False,
+                "error": "LLM 未配置：请设置 DOCSPACE_LLM_BASE_URL / DOCSPACE_LLM_API_KEY"
+                         "（或复用视觉配置 vision_base_url / vision_api_key）"}
+    try:
+        resp = httpx.post(f"{base_url}/chat/completions",
+                          headers={"Authorization": f"Bearer {api_key}"},
+                          json={"model": model,
+                                "messages": [{"role": "user", "content": "Say hi"}],
+                                "max_tokens": 5},
+                          timeout=30)
+        if resp.status_code == 200:
+            return {"ok": True, "error": None}
+        return {"ok": False,
+                "error": f"LLM 连通性检查失败（HTTP {resp.status_code}）：{resp.text[:200]}"}
+    except Exception as e:
+        return {"ok": False, "error": f"LLM 连通性检查失败：{e}"}
+
+
 def judge_qualification_text(session, tenant_id: int, document_id: int, page: int,
                              text: str) -> list[dict]:
     """OCR 文字 → 文本 LLM 资质判断（主链路，便宜快，无缓存）。
@@ -191,7 +252,7 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
                       json=payload, timeout=120)
     resp.raise_for_status()
     answer = resp.json()["choices"][0]["message"]["content"]
-    return [e for e in _parse_json_array(answer) if e.get("is_qualification")]
+    return [e for e in _parse_json_array(answer) if _is_qualification_entry(e)]
 
 
 def judge_qualification(session, tenant_id: int, document_id: int, page: int,
@@ -217,7 +278,7 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
                           VisionCache.page == page,
                           VisionCache.prompt_hash == prompt_hash).first())
         if cached:
-            return [e for e in _parse_json_array(cached.answer) if e.get("is_qualification")]
+            return [e for e in _parse_json_array(cached.answer) if _is_qualification_entry(e)]
     b64 = base64.b64encode(image_bytes).decode()
     payload = {
         "model": settings.vision_model,
@@ -238,7 +299,7 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
         session.add(VisionCache(tenant_id=tenant_id, document_id=document_id,
                                 page=page, prompt_hash=prompt_hash, answer=answer))
         session.commit()
-    return [e for e in _parse_json_array(answer) if e.get("is_qualification")]
+    return [e for e in _parse_json_array(answer) if _is_qualification_entry(e)]
 
 
 def transcribe_image(session, doc, image_bytes: bytes, mime: str,

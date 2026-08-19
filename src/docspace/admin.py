@@ -10,6 +10,7 @@ from docspace.admin_auth import create_token, decode_token, verify_password
 from docspace.config import settings
 from docspace.db import session_scope
 from docspace.models import Department, Document, Tenant, User
+from docspace.settings_store import save_settings
 
 router = APIRouter(prefix="/api/admin")
 
@@ -964,24 +965,9 @@ def get_settings(payload: dict = Depends(_auth_header)):
 
 @router.put("/settings")
 def put_settings(body: dict, payload: dict = Depends(_auth_header)):
-    if "vision_base_url" in body:
-        settings.vision_base_url = body["vision_base_url"]
-    if "vision_model" in body:
-        settings.vision_model = body["vision_model"]
-    if "vision_api_key" in body:
-        settings.vision_api_key = body["vision_api_key"]
-    if "llm_base_url" in body:
-        settings.llm_base_url = body["llm_base_url"]
-    if "llm_model" in body:
-        settings.llm_model = body["llm_model"]
-    if "llm_api_key" in body:
-        settings.llm_api_key = body["llm_api_key"]
-    if "qualification_recheck_mode" in body:
-        val = body["qualification_recheck_mode"]
-        if val in ("ocr", "vlm", "off"):
-            settings.qualification_recheck_mode = val
-    if "qualification_vlm_fallback" in body:
-        settings.qualification_vlm_fallback = bool(body["qualification_vlm_fallback"])
+    # M11：配置持久化——写 DB（upsert）并同步内存，重启后仍生效；
+    # 仅处理白名单键（vision/llm/text/资质归集模式），其余 body 字段忽略
+    save_settings(body)
     return {"vision_base_url": settings.vision_base_url,
             "vision_model": settings.vision_model,
             "vision_api_key_set": bool(settings.vision_api_key),
@@ -1293,7 +1279,11 @@ def batch_delete_qualifications(body: dict, payload: dict = Depends(_auth_header
 
 @router.post("/qualifications/recollect")
 def recollect_qualifications(body: dict, payload: dict = Depends(_auth_header)):
-    """手动重跑归集（异步执行，立即返回待处理文档数；进度轮询 /qualifications/recollect/status）。"""
+    """手动重跑归集（异步执行，立即返回待处理文档数；进度轮询 /qualifications/recollect/status）。
+
+    归集判断依赖 LLM（OCR 内置，但逐页资质判断走 LLM）：启动前先检查 LLM
+    可用性，不可用直接拒绝（400 + 原因），避免后台空跑产出空清单。
+    """
     tenant_id = _tenant_or_403(payload)
     dept_name = (body.get("department") or "").strip() or None
     path = (body.get("path") or "").strip() or None
@@ -1301,7 +1291,11 @@ def recollect_qualifications(body: dict, payload: dict = Depends(_auth_header)):
         _qual_dept_or_403(session, payload)
         visible = _visible_dept_ids(session, payload)
     from docspace.qualifications import recollect_async
+    from docspace.vision import check_llm
 
+    llm = check_llm()
+    if not llm["ok"]:
+        raise HTTPException(status_code=400, detail=f"LLM 不可用，无法重新归集：{llm['error']}")
     total = recollect_async(tenant_id, visible, dept_name, path)
     if total < 0:
         raise HTTPException(status_code=409, detail="已有归集任务在运行中，请等待完成")

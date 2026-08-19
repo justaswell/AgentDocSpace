@@ -197,6 +197,23 @@ async def test_t2_collect_qualifications_with_url(seeded):
         current_user.reset(token)
 
 
+async def test_t2_collect_refresh_rejected_without_llm(seeded, monkeypatch):
+    """refresh=true 重新归集依赖 LLM：check_llm 不可用时拒绝并说明原因（防空跑）。"""
+    import docspace.vision as vision_mod
+    monkeypatch.setattr(vision_mod, "check_llm",
+                        lambda: {"ok": False, "error": "LLM 未配置：请设置 DOCSPACE_LLM_BASE_URL"})
+    ctx = resolve_api_key(seeded["admin_key"])
+    token = current_user.set(ctx)
+    try:
+        async with create_connected_server_and_client_session(mcp._mcp_server) as s:
+            r = await _call(s, "collect_qualifications", {"refresh": True})
+            data = _result_text(r)
+            assert data["qualifications"] == []
+            assert "LLM" in (data.get("note") or "")
+    finally:
+        current_user.reset(token)
+
+
 async def test_t2_audit_logged(seeded):
     """get_images 调用留审计：HTTP 全链路 tools/call → AuditLog（action=工具名）。
 

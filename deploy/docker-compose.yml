@@ -30,7 +30,9 @@ services:
       retries: 10
 
   docspace:
-    build: ..
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,6 +40,11 @@ services:
         condition: service_healthy
     environment:
       DOCSPACE_DB_URL: mysql+pymysql://${MYSQL_USER:-docspace}:${MYSQL_PASSWORD:?}@mysql:3306/${MYSQL_DATABASE:-docspace}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: ${MYSQL_USER:-docspace}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?必须设置}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-docspace}
       DOCSPACE_MINIO_ENDPOINT: minio:9000
       DOCSPACE_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-docspace}
       DOCSPACE_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
@@ -45,6 +52,7 @@ services:
       DOCSPACE_USE_LOCAL_STORAGE: "false"
       DOCSPACE_VIEWS_DIR: /data/views
       DOCSPACE_ADMIN_SECRET: ${DOCSPACE_ADMIN_SECRET:?必须设置}
+      DOCSPACE_PUBLIC_BASE_URL: ${DOCSPACE_PUBLIC_BASE_URL:?必须设置为公网访问地址}
       DOCSPACE_VISION_BASE_URL: ${DOCSPACE_VISION_BASE_URL:-}
       DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
       DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}

@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -17,6 +18,8 @@ def create_app() -> FastAPI:
     独立实例（多个测试模块各自进 lifespan 不冲突）；生产 uvicorn 只用模块级
     单例 app，lifespan 仅执行一次，行为不变。
     """
+    # 配置资质归集日志输出级别（uvicorn 默认 INFO，此处确保 DEBUG 也能输出）
+    logging.getLogger("docspace.qualification").setLevel(logging.DEBUG)
     # MCP streamable-HTTP 子应用（API key 认证外层 + 审计/用量内层：
     # Audit 需在 current_user 未 reset 时读取，故 Auth 包在 Audit 外）
     raw_mcp_app = mcp.streamable_http_app()

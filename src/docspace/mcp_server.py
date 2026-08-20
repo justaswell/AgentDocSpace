@@ -6,6 +6,9 @@ from docspace.auth import UserContext, current_user
 from docspace.config import settings
 from docspace.db import session_scope
 
+import logging
+_logger = logging.getLogger("docspace.qualification")
+
 # ---- 改动 9 服务端上下文安全带：返回体积兜底 ----
 # read/search 的行数/条数上限在 services/search 层已生效；这里是最后一道
 # 防线——json 序列化超 max_return_bytes 时，递归截断最大的字符串字段
@@ -31,7 +34,8 @@ def _find_largest_str(node):
         elif isinstance(v, list):
             try:
                 size = len(_json.dumps(v, ensure_ascii=False))
-            except Exception:
+            except Exception as e:
+                _logger.debug("[MCP] 响应体积估算失败: %s", e)
                 size = 0
             if best is None or size > best[2]:
                 best = (container, key, size, "list")
@@ -51,7 +55,8 @@ def _bounded(result: dict) -> dict:
     for _ in range(4):
         try:
             size = len(_json.dumps(result, ensure_ascii=False, default=str))
-        except Exception:
+        except Exception as e:
+            _logger.warning("[MCP] 响应序列化失败，返回未裁剪结果: %s", e)
             return result
         if size <= settings.max_return_bytes:
             return result

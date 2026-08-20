@@ -6,6 +6,9 @@
   （文档 pending + 提示，与视觉未配置同构的降级路径）
 - 无网络依赖、无 API 费用；视觉 API 未配置不影响本链路
 """
+import logging
+
+_logger = logging.getLogger("docspace.qualification")
 
 _engine = None
 
@@ -18,12 +21,16 @@ def _get_engine():
     try:
         from rapidocr_onnxruntime import RapidOCR
     except ImportError as e:  # 依赖未安装
+        _logger.warning("[OCR] RapidOCR 未安装，无法执行 OCR: %s", e)
         raise RuntimeError(
             "RapidOCR 未安装（pip install rapidocr_onnxruntime），无法执行 OCR，"
             "文档保持 pending；可安装后重试或使用 describe 查看原图") from e
     try:
         _engine = RapidOCR()
+        _logger.info("[OCR] 引擎加载成功")
     except Exception as e:  # 模型加载失败（文件损坏/系统库缺失等）
+        _logger.error("[OCR] 引擎加载失败（%s: %s），后续 OCR 调用将全部跳过",
+                       type(e).__name__, e)
         raise RuntimeError(
             f"RapidOCR 模型加载失败（{type(e).__name__}: {e}），无法执行 OCR，"
             "文档保持 pending；可检查 libgomp 系统依赖后重试") from e
@@ -45,10 +52,14 @@ def ocr_text(image_bytes: bytes) -> str:
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     result, _ = engine(np.array(img))
     if not result:
+        _logger.debug("[OCR] 识别结果为空（无文字/纯图形）")
         return ""
     lines = []
     for item in result:
         text = item[1]
         if text and str(text).strip():
             lines.append(str(text).strip())
-    return "\n".join(lines)
+    ocr_result = "\n".join(lines)
+    _logger.debug("[OCR] 识别到 %d 行文字，前 80 字: %s",
+                  len(lines), ocr_result[:80].replace("\n", " | "))
+    return ocr_result

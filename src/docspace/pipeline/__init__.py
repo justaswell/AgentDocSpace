@@ -1,5 +1,8 @@
 """M2 归一化管线：格式 → 页列表 → 可读视图。"""
+import logging
 from dataclasses import dataclass
+
+_logger = logging.getLogger("docspace.qualification")
 
 # 无自然页的格式（Word/Excel）按行数分页；PDF/PPT 用自身页结构
 PAGE_LINES = 100
@@ -30,8 +33,9 @@ def extract(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
         return None
     try:
         return handler(fmt, data, transcribe)
-    except Exception:
+    except Exception as e:
         # 解析失败不丢原文件：由 ingest 保持 pending/failed，异常不外抛
+        _logger.warning("[管线] fmt=%s 解析失败: %s", fmt, e, exc_info=True)
         return None
 
 

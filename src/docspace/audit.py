@@ -1,8 +1,11 @@
 """审计与用量采集（M4）：MCP 调用留痕 + 出入字节统计 + 最近动态。"""
 import json
+import logging
 import time
 
 from docspace.models import AuditLog, UsageSample
+
+_logger = logging.getLogger("docspace.qualification")
 
 # 内存用量计数：tenant_id -> {"bytes_in": int, "bytes_out": int, "calls": int, "started": float}
 _usage: dict[int, dict] = {}
@@ -100,6 +103,6 @@ class AuditMiddleware:
                     session.commit()
                 if user and user.tenant_id is not None:
                     record_usage(user.tenant_id, bytes_in=len(body), bytes_out=resp_bytes, calls=1)
-        except Exception:
+        except Exception as e:
             # 审计失败不影响请求本身
-            pass
+            _logger.warning("[审计] 记录失败，已跳过: %s", e, exc_info=True)

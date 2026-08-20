@@ -4,6 +4,10 @@
 """
 from docspace.models import Department, Document, DocumentAsset
 
+import logging
+
+_logger = logging.getLogger("docspace.qualification")
+
 
 QUAL_CATEGORIES = ("营业执照", "许可证", "认证证书", "其他")
 
@@ -22,8 +26,8 @@ def _page_assets(session, doc: Document, page: int) -> list[tuple[int, bytes, st
             raw = get_storage().get(doc.tenant_id,
                                     f"assets/{doc.id}/{a.index:04d}.{a.format}")
             result.append((a.index, raw, a.mime))
-        except Exception:
-            pass
+        except Exception as e:
+            _logger.warning("[页图] doc=%s asset=%s 读取失败，跳过: %s", doc.id, a.index, e)
     return result
 
 
@@ -36,7 +40,8 @@ def _page_judge_image(session, doc: Document, page: int) -> tuple[bytes, str] | 
     from docspace.vision import _page_image_bytes
     try:
         return _page_image_bytes(doc, page)
-    except Exception:
+    except Exception as e:
+        _logger.warning("[页图渲染] doc=%s page=%s 渲染失败: %s", doc.id, page, e)
         return None
 
 
@@ -60,41 +65,65 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
     vlm_fallback = getattr(settings, "qualification_vlm_fallback", False)
     assets = _page_assets(session, doc, page)
 
+    _logger.info("[judge_page] doc=%s page=%s: 开始判断 | text长度=%d | asset数=%d | mode=%s | vlm_fallback=%s",
+                 doc.id, page, len(text), len(assets), mode, vlm_fallback)
+
     # --- Step 1: page-level text LLM ---
     entries: list[dict] = []
     llm_failed = False
     if text.strip():
         try:
             entries = judge_qualification_text(session, doc.tenant_id, doc.id, page, text)
-        except Exception:
+        except Exception as e:
             llm_failed = True
+            _logger.warning("[judge_page] doc=%s page=%s: 页面文字LLM判断异常 → llm_failed=True: %s",
+                            doc.id, page, e)
+    else:
+        _logger.debug("[judge_page] doc=%s page=%s: 页面文字为空，跳过LLM文本判断", doc.id, page)
 
     # --- No assets or single asset: legacy path ---
     if len(assets) <= 1:
+        _logger.debug("[judge_page] doc=%s page=%s: 进入单图/无图分支 (assets=%d)", doc.id, page, len(assets))
         if vlm_fallback and (not text.strip() or llm_failed or not entries or \
                 any(e.get("confidence") == "low" for e in entries)):
+            reason = ("文字为空" if not text.strip()
+                      else "LLM失败" if llm_failed
+                      else "LLM无结果" if not entries
+                      else "存在low置信度条目")
+            _logger.info("[judge_page] doc=%s page=%s: 触发VLM兜底 (原因=%s)", doc.id, page, reason)
             img = _page_judge_image(session, doc, page)
             if img is not None:
                 try:
                     entries = judge_qualification(session, doc.tenant_id, doc.id,
                                                   page, img[0], img[1],
                                                   asset_index=assets[0][0] if assets else None)
-                except Exception:
+                except Exception as e:
+                    _logger.warning("[judge_page] doc=%s page=%s: VLM兜底调用异常 → 返回[]: %s",
+                                   doc.id, page, e)
                     entries = []
+            else:
+                _logger.debug("[judge_page] doc=%s page=%s: VLM兜底无可用图片 → 返回[]", doc.id, page)
+        else:
+            if not vlm_fallback:
+                _logger.debug("[judge_page] doc=%s page=%s: vlm_fallback=False，不走VLM兜底", doc.id, page)
         # bind asset_index
         ai = assets[0][0] if assets else None
         for e in entries:
             e["_asset_index"] = ai
+        _logger.info("[judge_page] doc=%s page=%s: 单图分支完成，返回%d条", doc.id, page, len(entries))
         return entries
 
     # --- Multiple assets: per-image recheck ---
     if mode == "off":
+        _logger.debug("[judge_page] doc=%s page=%s: mode=off，取最大asset共用", doc.id, page)
         # legacy: pick largest, all entries share it
         ai = assets[0][0]  # largest by size (already sorted desc)
         for e in entries:
             e["_asset_index"] = ai
         return entries
 
+    _logger.debug("[judge_page] doc=%s page=%s: 进入多图逐图复核分支 (mode=%s, assets=%d)",
+                 doc.id, page, mode, len(assets))
     # mode == "ocr" or "vlm": judge each asset image independently
     per_image_entries: list[dict] = []
     for idx, img_bytes, mime in assets:
@@ -105,30 +134,50 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
             try:
                 from docspace.ocr import ocr_text as _ocr
                 ocr_text_str = _ocr(img_bytes) or ""
-            except Exception:
+            except Exception as e:
+                _logger.warning("[judge_page] doc=%s page=%s asset=%s: OCR异常 → ocr_text=空: %s",
+                               doc.id, page, idx, e)
                 ocr_text_str = ""
             if ocr_text_str.strip():
                 try:
                     img_entries = judge_qualification_text(
                         session, doc.tenant_id, doc.id, page, ocr_text_str)
-                except Exception:
+                except Exception as e:
+                    _logger.warning("[judge_page] doc=%s page=%s asset=%s: OCR文本LLM判断异常 → []: %s",
+                                   doc.id, page, idx, e)
                     img_entries = []
+            else:
+                _logger.debug("[judge_page] doc=%s page=%s asset=%s: OCR结果为空", doc.id, page, idx)
             # OCR empty or no result -> VLM fallback (only if enabled)
             if vlm_fallback and (not ocr_text_str.strip() or not img_entries):
+                reason = "OCR空" if not ocr_text_str.strip() else "LLM无结果"
+                _logger.info("[judge_page] doc=%s page=%s asset=%s: 触发VLM兜底 (原因=%s)",
+                             doc.id, page, idx, reason)
                 try:
                     img_entries = judge_qualification(
                         session, doc.tenant_id, doc.id, page, img_bytes, mime,
                         asset_index=idx)
-                except Exception:
+                except Exception as e:
+                    _logger.warning("[judge_page] doc=%s page=%s asset=%s: VLM兜底异常 → []: %s",
+                                   doc.id, page, idx, e)
                     img_entries = []
+            elif not vlm_fallback and (not ocr_text_str.strip() or not img_entries):
+                _logger.debug("[judge_page] doc=%s page=%s asset=%s: vlm_fallback=False，不走VLM兜底",
+                              doc.id, page, idx)
         elif mode == "vlm" and vlm_fallback:
             # direct VLM judgment per image (only if VLM fallback enabled)
+            _logger.debug("[judge_page] doc=%s page=%s asset=%s: mode=vlm直接VLM判断", doc.id, page, idx)
             try:
                 img_entries = judge_qualification(
                     session, doc.tenant_id, doc.id, page, img_bytes, mime,
                     asset_index=idx)
-            except Exception:
+            except Exception as e:
+                _logger.warning("[judge_page] doc=%s page=%s asset=%s: VLM判断异常 → []: %s",
+                               doc.id, page, idx, e)
                 img_entries = []
+        elif mode == "vlm" and not vlm_fallback:
+            _logger.debug("[judge_page] doc=%s page=%s asset=%s: mode=vlm但vlm_fallback=False → 跳过",
+                          doc.id, page, idx)
         # bind asset_index to each entry from this image
         for e in img_entries:
             e["_asset_index"] = idx
@@ -136,8 +185,10 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
 
     # If per-image recheck found nothing, fall back to page-level entries
     if per_image_entries:
+        _logger.info("[judge_page] doc=%s page=%s: 多图复核完成，返回%d条", doc.id, page, len(per_image_entries))
         return per_image_entries
     # fallback: use page-level LLM entries with largest asset
+    _logger.info("[judge_page] doc=%s page=%s: 多图复核无结果，回退到页面级LLM结果%d条", doc.id, page, len(entries))
     ai = assets[0][0]
     for e in entries:
         e["_asset_index"] = ai
@@ -152,20 +203,23 @@ def parse_image_qualification(image_bytes: bytes, mime: str) -> dict:
     text = ""
     try:
         text = ocr_text(image_bytes) or ""
-    except Exception:
+    except Exception as e:
+        _logger.warning("[预填] OCR失败: %s", e, exc_info=True)
         text = ""
     entries: list[dict] = []
     if text.strip():
         try:
             entries = judge_qualification_text(None, 0, 0, 0, text)
-        except Exception:
+        except Exception as e:
+            _logger.warning("[预填] LLM文本判断失败: %s", e, exc_info=True)
             entries = []
     if not entries:
         from docspace.config import settings as _cfg
         if getattr(_cfg, "qualification_vlm_fallback", False):
             try:
                 entries = judge_qualification(None, 0, 0, 0, image_bytes, mime)
-            except Exception:
+            except Exception as e:
+                _logger.warning("[预填] VLM判断失败: %s", e, exc_info=True)
                 entries = []
     if not entries:
         return {}
@@ -236,9 +290,12 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
     if doc.department_id is not None:
         dept = session.query(Department).filter(Department.id == doc.department_id).first()
         if dept is not None and dept.is_qualification:
+            _logger.debug("[sync] doc=%s: 跳过资质库部门文档", doc.id)
             return {"added": 0, "updated": 0, "deactivated": 0}
+    _logger.info("[sync] doc=%s (%s): 开始归集", doc.id, doc.path)
     qual_dept = ensure_qualification_department(session, doc.tenant_id)
     pages = _doc_pages_text(session, doc)
+    _logger.debug("[sync] doc=%s: 共 %d 页待判断", doc.id, len(pages))
     _assets = (session.query(DocumentAsset)
                   .filter(DocumentAsset.document_id == doc.id).all())
     asset_page = {}
@@ -249,8 +306,10 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
     asset_page = {p: idx for p, (idx, _) in asset_page.items()}
     new_entries: list[tuple[int, int, dict]] = []
     for page, text in pages:
-        for i, e in enumerate(judge_page(session, doc, page, text)):
+        page_entries = judge_page(session, doc, page, text)
+        for i, e in enumerate(page_entries):
             new_entries.append((page, i, e))
+    _logger.info("[sync] doc=%s: 判断完成，共 %d 条候选资质条目", doc.id, len(new_entries))
     records = (session.query(Qualification)
                .filter(Qualification.document_id == doc.id).all())
     by_key = {(r.page, r.seq): r for r in records}
@@ -287,6 +346,8 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
         if r.source_type == "collect" and r.status == "active" and key not in new_keys:
             r.status = "deleted"
             deactivated += 1
+    _logger.info("[sync] doc=%s: 归集完成 → 新增%d 更新%d 停用%d",
+                 doc.id, added, updated, deactivated)
     return {"added": added, "updated": updated, "deactivated": deactivated}
 
 
@@ -313,6 +374,8 @@ def _process_qual_queue_item(document_id: int) -> None:
     with session_scope() as session:
         doc = session.query(Document).filter(Document.id == document_id).first()
         if doc is None or doc.status != "ready":
+            _logger.debug("[queue] doc=%s: 跳过（不存在或状态非ready, status=%s）",
+                          document_id, doc.status if doc else "不存在")
             return
         sync_qualifications(session, doc)
         session.commit()
@@ -321,15 +384,12 @@ def _process_qual_queue_item(document_id: int) -> None:
 
 
 def _qual_worker_loop() -> None:
-    import logging
-
-    logger = logging.getLogger("docspace.qualifications")
     while True:
         doc_id = _qual_queue.get()
         try:
             _process_qual_queue_item(doc_id)
         except Exception:
-            logger.exception("资质自动归集失败 doc=%s", doc_id)
+            _logger.exception("资质自动归集失败 doc=%s", doc_id)
 
 
 def start_qual_worker() -> threading.Thread:
@@ -422,7 +482,8 @@ def list_qualifications(session: Session, user, category: str | None = None,
     docs = {d.id: d for d in session.query(_Doc).filter(_Doc.id.in_(doc_ids or [0])).all()}
     dept_name = {d.id: d.name for d in session.query(Department).all()}
     from docspace.models import DocumentAsset
-    assets = {a.index: a for a in session.query(DocumentAsset).filter(
+    # key by (document_id, index) to avoid cross-document index collision
+    assets = {(a.document_id, a.index): a for a in session.query(DocumentAsset).filter(
         DocumentAsset.document_id.in_(doc_ids or [0])).all()}
     quals = []
     for r in rows:
@@ -434,7 +495,7 @@ def list_qualifications(session: Session, user, category: str | None = None,
         if path is not None and d.path != path:
             continue
         src = f"{dept_name.get(d.department_id, '?')}/{d.path}"
-        asset = assets.get(r.asset_index) if r.asset_index else None
+        asset = assets.get((r.document_id, r.asset_index)) if r.asset_index else None
         image = sign_asset_url(asset) if asset is not None else None
         quals.append({
             "name": r.name, "category": r.category, "domain": r.domain,
@@ -537,21 +598,24 @@ def recollect_async(tenant_id: int, visible: set[int] | None,
 def _recollect_worker(tenant_id: int, doc_ids: list[int]):
     from docspace.db import session_scope
 
+    _logger.info("[recollect] tenant=%s: 开始重跑归集，共 %d 个文档", tenant_id, len(doc_ids))
     for i, did in enumerate(doc_ids):
         with _collect_lock:
             if _collect_progress.get(tenant_id, {}).get("_stop"):
+                _logger.info("[recollect] tenant=%s: 收到停止信号，中断处理", tenant_id)
                 break
             _collect_progress[tenant_id]["current"] = f"doc_id={did}"
         try:
             with session_scope() as session:
                 doc = session.query(Document).filter(Document.id == did).first()
                 if doc is not None:
+                    _logger.info("[recollect] 进度 %d/%d: doc=%s (%s)", i + 1, len(doc_ids), did, doc.path)
                     sync_qualifications(session, doc)
                     session.commit()
+                else:
+                    _logger.debug("[recollect] doc=%s: 文档不存在，跳过", did)
         except Exception as e:
-            import logging
-            logging.getLogger("docspace").warning(
-                "recollect doc_id=%s failed: %s", did, e)
+            _logger.error("[recollect] doc_id=%s 归集失败: %s", did, e, exc_info=True)
         finally:
             with _collect_lock:
                 p = _collect_progress.get(tenant_id)
@@ -564,10 +628,9 @@ def _recollect_worker(tenant_id: int, doc_ids: list[int]):
         with session_scope() as session:
             refresh_wiki_category_pages(session, tenant_id)
             session.commit()
+            _logger.info("[recollect] tenant=%s: wiki索引页刷新完成", tenant_id)
     except Exception as e:
-        import logging
-        logging.getLogger("docspace").warning(
-            "recollect wiki refresh failed: %s", e)
+        _logger.error("[recollect] wiki刷新失败: %s", e, exc_info=True)
 
     with _collect_lock:
         p = _collect_progress.get(tenant_id)
@@ -575,3 +638,4 @@ def _recollect_worker(tenant_id: int, doc_ids: list[int]):
             p["running"] = False
             p["current"] = ""
             p.pop("_stop", None)
+    _logger.info("[recollect] tenant=%s: 重跑归集完成", tenant_id)

@@ -1,3 +1,4 @@
+import logging
 import time
 
 import jwt
@@ -6,6 +7,7 @@ from argon2 import PasswordHasher
 _ph = PasswordHasher()
 _JWT_ALG = "HS256"
 _JWT_EXP = 12 * 3600  # 12 小时
+_logger = logging.getLogger("docspace.qualification")
 
 
 def hash_password(pw: str) -> str:
@@ -13,10 +15,12 @@ def hash_password(pw: str) -> str:
     return _ph.hash(pw)
 
 
+
 def verify_password(pw: str, pw_hash: str) -> bool:
     try:
         return _ph.verify(pw_hash, pw)
-    except Exception:
+    except Exception as e:
+        _logger.debug("[认证] 密码验证异常: %s", e)
         return False
 
 

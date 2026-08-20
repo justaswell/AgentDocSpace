@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,8 @@ from docspace.auth import UserContext
 from docspace.config import settings
 from docspace.models import VisionCache
 from docspace.services import _resolve_doc
+
+_logger = logging.getLogger("docspace.qualification")
 
 IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
 VISION_NOTE = "视觉模型解读，非原文；金额/日期/条款等关键信息请 describe 复核或核对原图"
@@ -89,7 +92,8 @@ def _parse_json_answer(answer: str) -> dict | None:
         return None
     try:
         return json.loads(m.group(0))
-    except Exception:
+    except Exception as e:
+        _logger.debug("[解析] JSON解析失败，降级处理: %s", e)
         return None
 
 
@@ -104,8 +108,8 @@ def _parse_json_array(answer: str) -> list[dict]:
             v = json.loads(m.group(0))
             if isinstance(v, list):
                 return [x for x in v if isinstance(x, dict)]
-        except Exception:
-            pass
+        except Exception as e:
+            _logger.debug("[解析] JSON数组解析失败，降级处理: %s", e)
     d = _parse_json_answer(answer)  # 裸对象兼容
     return [d] if d else []
 
@@ -127,10 +131,18 @@ def _is_qualification_entry(entry: dict) -> bool:
     """资质条目过滤：is_qualification 为真 且 confidence 非 low。
     模型置信度低（结构缺失/形态存疑）一律不归集；身份证一律不归集。"""
     if not entry.get("is_qualification"):
+        _logger.debug("[过滤] 条目 is_qualification=False → 丢弃 (name=%s)",
+                      entry.get("name", ""))
         return False
     if entry.get("confidence") == "low":
+        _logger.debug("[过滤] 条目 confidence=low → 丢弃 (name=%s)",
+                      entry.get("name", ""))
         return False
-    return not _name_looks_like_id_card(entry)
+    if _name_looks_like_id_card(entry):
+        _logger.debug("[过滤] 条目判定为身份证 → 丢弃 (name=%s)",
+                      entry.get("name", ""))
+        return False
+    return True
 
 
 def _page_image_bytes(doc, page: int) -> tuple[bytes, str]:
@@ -241,7 +253,11 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
     _llm_url = (settings.llm_base_url or settings.vision_base_url).rstrip("/")
     _llm_model = settings.llm_model or settings.text_model
     if not _llm_key or not _llm_url:
+        _logger.warning("[LLM文本判断] 配置为空，跳过 (llm_url=%s, llm_key=%s) → 返回[]",
+                        _llm_url or 'EMPTY', '有' if _llm_key else 'EMPTY')
         return []
+    _logger.debug("[LLM文本判断] 调用: model=%s, url=%s, text长度=%d",
+                  _llm_model, _llm_url, len(text))
     payload = {
         "model": _llm_model,
         "messages": [{"role": "user",
@@ -252,7 +268,14 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
                       json=payload, timeout=120)
     resp.raise_for_status()
     answer = resp.json()["choices"][0]["message"]["content"]
-    return [e for e in _parse_json_array(answer) if _is_qualification_entry(e)]
+    raw_entries = _parse_json_array(answer)
+    filtered = [e for e in raw_entries if _is_qualification_entry(e)]
+    _logger.info("[LLM文本判断] doc=%s page=%s: 原始%d条 → 过滤后%d条",
+                 document_id, page, len(raw_entries), len(filtered))
+    for e in filtered:
+        _logger.debug("[LLM文本判断] 保留条目: name=%s category=%s confidence=%s",
+                      e.get("name"), e.get("category"), e.get("confidence"))
+    return filtered
 
 
 def judge_qualification(session, tenant_id: int, document_id: int, page: int,
@@ -264,6 +287,7 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
     返回条目数组（is_qualification True 已过滤）；视觉未配置返回 []；
     API 异常向上抛（调用方整页跳过）。"""
     if not settings.vision_api_key or not settings.vision_base_url:
+        _logger.warning("[VLM图片判断] 视觉配置为空，跳过 → 返回[]")
         return []
     # When asset_index is provided, embed it in prompt_hash to distinct per-image cache
     base_hash = _prompt_hash(QUALIFICATION_PROMPT)
@@ -278,7 +302,11 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
                           VisionCache.page == page,
                           VisionCache.prompt_hash == prompt_hash).first())
         if cached:
-            return [e for e in _parse_json_array(cached.answer) if _is_qualification_entry(e)]
+            raw_entries = _parse_json_array(cached.answer)
+            filtered = [e for e in raw_entries if _is_qualification_entry(e)]
+            _logger.info("[VLM图片判断] doc=%s page=%s asset=%s: 缓存命中，原始%d条→过滤后%d条",
+                         document_id, page, asset_index, len(raw_entries), len(filtered))
+            return filtered
     b64 = base64.b64encode(image_bytes).decode()
     payload = {
         "model": settings.vision_model,
@@ -299,7 +327,14 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
         session.add(VisionCache(tenant_id=tenant_id, document_id=document_id,
                                 page=page, prompt_hash=prompt_hash, answer=answer))
         session.commit()
-    return [e for e in _parse_json_array(answer) if _is_qualification_entry(e)]
+    raw_entries = _parse_json_array(answer)
+    filtered = [e for e in raw_entries if _is_qualification_entry(e)]
+    _logger.info("[VLM图片判断] doc=%s page=%s asset=%s: API调用完成，原始%d条→过滤后%d条",
+                 document_id, page, asset_index, len(raw_entries), len(filtered))
+    for e in filtered:
+        _logger.debug("[VLM图片判断] 保留条目: name=%s category=%s confidence=%s",
+                      e.get("name"), e.get("category"), e.get("confidence"))
+    return filtered
 
 
 def transcribe_image(session, doc, image_bytes: bytes, mime: str,

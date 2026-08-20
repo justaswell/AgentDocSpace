@@ -1,10 +1,18 @@
 #!/bin/sh
 set -e
 
-# 等待 MySQL 就绪
+# 等待 MySQL 就绪（pymysql 探活，不依赖 mysql-client）
 echo "等待 MySQL 就绪..."
-until mysqladmin ping -h"${MYSQL_HOST:-mysql}" -P"${MYSQL_PORT:-3306}" \
-      -u"${MYSQL_USER:-docspace}" -p"${MYSQL_PASSWORD}" --silent 2>/dev/null; do
+until python -c "
+import pymysql, sys, os
+try:
+    pymysql.connect(host=os.environ.get('MYSQL_HOST', 'mysql'),
+                    port=int(os.environ.get('MYSQL_PORT', 3306)),
+                    user=os.environ.get('MYSQL_USER', 'docspace'),
+                    password=os.environ['MYSQL_PASSWORD'])
+except Exception:
+    sys.exit(1)
+" 2>/dev/null; do
   sleep 2
 done
 echo "MySQL 就绪"

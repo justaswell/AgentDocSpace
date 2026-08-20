@@ -6,8 +6,12 @@
   - save_settings(updates): 后台保存时写 DB + 同步内存（立即生效 + 重启保留）。
 仅持久化后台可改的配置键（vision/llm/text/资质归集模式），其余配置仍走环境变量。
 """
+import logging
+
 from docspace.config import settings
 from docspace.db import session_scope
+
+_logger = logging.getLogger("docspace.qualification")
 from docspace.models import AppSetting
 
 # 后台可改且需持久化的配置键 → (settings 属性, 类型)
@@ -39,7 +43,8 @@ def load_settings_from_db() -> None:
     try:
         with session_scope() as session:
             rows = session.query(AppSetting).all()
-    except Exception:
+    except Exception as e:
+        _logger.warning("[配置] 从DB加载配置失败，保持环境变量: %s", e)
         return  # 表不存在/连不上库：保持环境变量配置
     for row in rows:
         key = row.key
@@ -48,7 +53,8 @@ def load_settings_from_db() -> None:
         attr, typ = PERSISTED_KEYS[key]
         try:
             setattr(settings, attr, _coerce(row.value, typ))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as e:
+            _logger.warning("[配置] 跳过非法配置项 key=%s value=%s: %s", row.key, row.value, e)
             continue
 
 

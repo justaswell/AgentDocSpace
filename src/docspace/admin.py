@@ -1,5 +1,6 @@
 """管理后台 API（M4）：登录 + JWT 认证 + 工作台统计 + 各管理端点。"""
 import json
+import logging
 import mimetypes
 from urllib.parse import quote
 
@@ -13,6 +14,7 @@ from docspace.models import Department, Document, Tenant, User
 from docspace.settings_store import save_settings
 
 router = APIRouter(prefix="/api/admin")
+_logger = logging.getLogger("docspace.qualification")
 
 
 def _auth_header(authorization: str | None = Header(default=None)) -> dict:
@@ -298,16 +300,16 @@ def _delete_doc_full(session, doc: Document) -> None:
     storage = get_storage()
     try:
         storage.delete(doc.tenant_id, f"docs/{doc.id}")
-    except Exception:
-        pass
+    except Exception as e:
+        _logger.warning("[删除] doc=%s 原文存储删除失败: %s", doc.id, e)
     _view_path(doc.id).unlink(missing_ok=True)
     # 图片资产跟随原文档生命周期（M8）：删对象存储文件（先收集后批量删元数据）
     for asset in session.query(DocumentAsset).filter(
             DocumentAsset.document_id == doc.id).all():
         try:
             storage.delete(doc.tenant_id, f"assets/{doc.id}/{asset.index:04d}.{asset.format}")
-        except Exception:
-            pass
+        except Exception as e:
+            _logger.warning("[删除] doc=%s asset=%s 存储删除失败: %s", doc.id, asset.index, e)
     session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).delete()
     session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
     session.query(VisionCache).filter(VisionCache.document_id == doc.id).delete()
@@ -437,7 +439,8 @@ def _spawn_transcribe(doc_ids: list[int]) -> None:
                     continue
                 try:
                     ok = transcribe_document(s, doc)
-                except Exception:
+                except Exception as e:
+                    _logger.warning("[转录] doc=%s 失败: %s", did, e, exc_info=True)
                     ok = False
                 doc.status = "ready" if ok else "failed"
                 s.commit()  # 每文档独立事务，失败不影响已完成

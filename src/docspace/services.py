@@ -1,8 +1,11 @@
 import io
+import logging
 from itertools import islice
 from pathlib import Path
 
 from sqlalchemy.orm import Session
+
+_logger = logging.getLogger("docspace.qualification")
 
 from docspace.auth import UserContext, can_access
 from docspace.config import settings
@@ -73,8 +76,9 @@ def ingest_document(session: Session, tenant_id: int, department_id: int,
             _ingest_native_text(session, doc, data)
         else:
             _ingest_pipeline_text(session, doc, fmt, data)
-    except Exception:
+    except Exception as e:
         # 解析/写入异常 → failed，原文件保留
+        _logger.warning("[入库] doc=%s 解析失败 → failed: %s", doc.id, e, exc_info=True)
         doc.status = "failed"
     session.commit()
     from docspace.qualifications import enqueue_qualification_collect
@@ -189,7 +193,8 @@ def _append_ocr_paragraphs(doc: Document, images: list[tuple[int, str, bytes]],
         ref = f'![图片{index}](#asset-{index} "{f}")'
         try:
             text = ocr_text(img)
-        except Exception:
+        except Exception as e:
+            _logger.warning("[OCR段落] doc=%s asset=%s OCR失败: %s", doc.id, index, e, exc_info=True)
             para = f"{ref}\n> OCR 失败，可用 describe 查看原图"
         else:
             if text.strip():
@@ -213,7 +218,8 @@ def _merge_embedded_ocr(doc: Document, fmt: str, data: bytes,
     """
     try:
         images = _extract_doc_images(fmt, data)
-    except Exception:
+    except Exception as e:
+        _logger.warning("[OCR合并] 图片提取失败，跳过: %s", e, exc_info=True)
         return pages, []  # 提取失败不阻断文本页写入
     if not images:
         return pages, []
@@ -242,7 +248,8 @@ def _append_vlm_paragraphs(session: Session, doc: Document,
             text = transcribe_image(session, doc, img,
                                     _IMAGE_MIME.get(f, f"image/{f}"),
                                     page=index, context_text=context)
-        except Exception:
+        except Exception as e:
+            _logger.warning("[VLM段落] doc=%s asset=%s VLM转述失败: %s", doc.id, index, e, exc_info=True)
             text = None
         if text is None:
             if _vision_configured():
@@ -268,7 +275,8 @@ def _merge_embedded_transcriptions(session: Session, doc: Document, fmt: str,
     """
     try:
         images = _extract_doc_images(fmt, data)
-    except Exception:
+    except Exception as e:
+        _logger.warning("[VLM合并] 图片提取失败，跳过: %s", e, exc_info=True)
         return pages, []  # 提取失败不阻断文本页写入
     if not images:
         return pages, []
@@ -543,7 +551,8 @@ def transcribe_document(session: Session, doc: Document) -> bool:
         mime = _IMAGE_MIME.get(doc.format, f"image/{doc.format}")
         try:
             text = transcribe_image(session, doc, raw, mime, page=1)
-        except Exception:
+        except Exception as e:
+            _logger.warning("[转述] doc=%s 图片VLM转述失败: %s", doc.id, e, exc_info=True)
             return False
         if text is None:
             return False  # 视觉 API 未配置或转述失败 → 保持 pending
@@ -561,7 +570,8 @@ def transcribe_document(session: Session, doc: Document) -> bool:
     pages = [(p.page, p.text) for p in result.pages]
     try:
         images = _extract_doc_images(doc.format, raw)
-    except Exception:
+    except Exception as e:
+        _logger.warning("[深度解析] doc=%s 图片提取失败，跳过: %s", doc.id, e, exc_info=True)
         images = []  # 提取失败不阻断深度解析（文本页照常写入）
     pages = _append_ocr_paragraphs(doc, images, pages)      # OCR 文字层（本地）
     pages = _append_vlm_paragraphs(session, doc, images, pages)  # VLM 语义层
@@ -591,7 +601,8 @@ def ocr_document(session: Session, doc: Document) -> bool:
     if doc.format not in _IMAGE_FORMATS:
         try:
             images = _extract_doc_images(doc.format, raw)
-        except Exception:
+        except Exception as e:
+            _logger.warning("[OCR补录] doc=%s 图片提取失败，跳过: %s", doc.id, e, exc_info=True)
             images = []
         pages = _append_ocr_paragraphs(doc, images, pages)
     session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()

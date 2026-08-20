@@ -6,7 +6,11 @@ R3 修订：由 VLM 转述（M10 D3）改为本地 RapidOCR——免费、秒级
 transcribe 参数保留兼容（调用方不再注入；深度解析（VLM）走
 services.transcribe_document / scripts.transcribe_images）。
 """
+import logging
+
 from docspace.pipeline import Extraction, Page
+
+_logger = logging.getLogger("docspace.qualification")
 
 
 def extract(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
@@ -18,6 +22,7 @@ def extract(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
 
     try:
         text = ocr_text(data)
-    except Exception:
+    except Exception as e:
+        _logger.warning("[管线-图片] OCR失败: %s", e, exc_info=True)
         return None
     return Extraction(pages=[Page(1, text)], source_type="ocr", confidence=1.0)

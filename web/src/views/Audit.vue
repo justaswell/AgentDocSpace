@@ -1,15 +1,19 @@
 <template>
-  <div>
-    <el-card>
-      <div class="toolbar">
+  <div class="ds-page">
+    <h1 class="ds-page-title">操作审计</h1>
+    <p class="ds-page-sub">MCP 工具调用与关键操作的留痕记录</p>
+
+    <div class="ds-sheet">
+      <div class="ds-toolbar">
         <el-select v-model="action" placeholder="操作类型" clearable style="width: 150px" @change="onActionChange">
           <el-option v-for="a in actions" :key="a" :label="a" :value="a" />
         </el-select>
         <el-button @click="load">查询</el-button>
+        <span class="ds-spacer" />
       </div>
       <el-table :data="rows" stripe empty-text="暂无审计记录">
         <el-table-column prop="created_at" label="时间" width="180" />
-        <el-table-column prop="user_id" label="用户" width="80" />
+        <el-table-column prop="username" label="用户" width="100" />
         <el-table-column prop="action" label="操作" width="110" />
         <el-table-column prop="object_type" label="类型" width="90" />
         <el-table-column prop="detail" label="对象" min-width="220" show-overflow-tooltip />
@@ -24,7 +28,7 @@
                      v-model:current-page="currentPage" v-model:page-size="pageSize"
                      :page-sizes="[10, 15, 20]" background
                      @size-change="load" @current-change="load" />
-    </el-card>
+    </div>
   </div>
 </template>
 
@@ -61,7 +65,3 @@ onBeforeUnmount(() => {
   if (pollTimer.value) clearInterval(pollTimer.value)
 })
 </script>
-
-<style scoped>
-.toolbar { display: flex; gap: 12px; margin-bottom: 14px; }
-</style>

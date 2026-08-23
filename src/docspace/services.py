@@ -81,9 +81,7 @@ def ingest_document(session: Session, tenant_id: int, department_id: int,
         _logger.warning("[入库] doc=%s 解析失败 → failed: %s", doc.id, e, exc_info=True)
         doc.status = "failed"
     session.commit()
-    from docspace.qualifications import enqueue_qualification_collect
-
-    enqueue_qualification_collect(doc.id)  # 后台线程异步归集（不阻塞上传）
+    # M17: 移除自动归集——资质归集改为纯手动触发（前端按钮）
     return doc
 
 

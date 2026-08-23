@@ -16,7 +16,7 @@
 {
   "mcpServers": {
     "docspace": {
-      "url": "http://<服务器地址>:8080/mcp",
+      "url": "http://<服务器地址>:54930/mcp",
       "headers": {
         "Authorization": "Bearer <用户API-Key>"
       }
@@ -25,7 +25,7 @@
 }
 ```
 
-- **Claude Code**：`claude mcp add docspace --transport http http://<地址>:8080/mcp`（或写入 `.mcp.json`）
+- **Claude Code**：`claude mcp add docspace --transport http http://<地址>:54930/mcp`（或写入 `.mcp.json`）
 - **其他支持 MCP 的 agent**：按其配置格式填入上述 JSON
 - 添加后应能看到 10 个工具：`list` / `stat` / `read` / `search` / `describe` / `find_qa` / `record_qa` / `write_doc` / `get_images` / `collect_qualifications`
 

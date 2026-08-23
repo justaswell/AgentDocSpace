@@ -39,7 +39,7 @@ AIGC:
 
 ### 1.2 管理后台
 
-地址：开发模式 `http://localhost:5173`，交付部署 `http://<服务器>:<DOCSPACE_PORT>`。
+地址：开发模式 `http://localhost:54931`，交付部署 `http://<服务器>:<DOCSPACE_PORT>`（默认 54930）。
 
 | 页面 | 功能 |
 |---|---|
@@ -122,7 +122,7 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 | RapidOCR (ONNX Runtime) | 1.2.3 | 本地 OCR（模型随 wheel 分发，约 100MB） |
 | onnxruntime | 1.29.0 | RapidOCR 推理运行时（与 RapidOCR 版本锁定，保证本地/云端一致） |
 
-> 调试模式下后端运行在端口 54930，前端 Vite 运行在端口 5173（`/api` 代理到后端）。用户自行启动前后端服务。
+> 调试模式下后端运行在端口 54930，前端 Vite 运行在端口 54931（`/api` 代理到后端）。用户自行启动前后端服务。
 
 ### 正式部署环境（Docker 交付）
 
@@ -140,7 +140,7 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 | 镜像内 LibreOffice | latest | 内置 |
 | 镜像内 libgomp1 | latest | ONNX Runtime 运行库（R3 OCR 需要） |
 
-> 正式部署对外端口 8080（nginx），MySQL/MinIO 仅容器内网不对外暴露。镜像升级后重启容器即自动完成数据库升级（`scripts.upgrade` 幂等执行）。
+> 正式部署对外端口 54930（nginx，可用 `DOCSPACE_PORT` 修改），MySQL/MinIO 仅容器内网不对外暴露。镜像升级后重启容器即自动完成数据库升级（`scripts.upgrade` 幂等执行）。
 
 
 ## 二、部署
@@ -157,13 +157,26 @@ sudo apt install ripgrep poppler-utils libreoffice-writer libreoffice-calc libre
 
 ```bash
 docker compose up -d                       # 启动 MySQL + MinIO（无 Docker 时也可用已有实例，见 .env）
+```
 
+**统一启动（推荐）**：端口固定 54930 段（后端 54930 / 前端 54931），一套流程：
+
+```bash
+bash scripts/dev_start.sh start      # 一键启动前后端（依赖检查 → 健康检查 → 输出访问地址）
+bash scripts/dev_start.sh restart    # 完整重启（先停后启，端口不变）
+bash scripts/dev_start.sh stop       # 停止
+bash scripts/dev_start.sh status     # 查看状态
+```
+
+手动启动（等价于脚本内部步骤）：
+
+```bash
 pip install -r requirements.txt
 PYTHONPATH=src python -m scripts.init_db    # 建表 + 演示数据（打印 API key 与初始账号，明文只显示一次）
 PYTHONPATH=src python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
 
 PYTHONPATH=src uvicorn docspace.main:app --port 54930  # 启动后端（MCP + 后台 API；调试环境固定 54930，见 2.0 版本表）
-cd web && npm run dev                       # 启动前端（5173，/api 代理到后端）
+cd web && npm run dev                       # 启动前端（54931，/api 代理到后端 54930；端口已写进 vite.config.js）
 ```
 
 > `PYTHONPATH=src` 仅为未安装包时能导入 `src/` 下的 `docspace`；scripts 脚本内部已自行加入 `src` 到 `sys.path`。
@@ -176,11 +189,11 @@ cp .env.example .env        # 修改所有 CHANGE_ME_STRONG 强密码（必填�
 docker compose up -d --build
 ```
 
-- 管理后台：`http://<服务器>:8080`（端口可用 `DOCSPACE_PORT` 修改）
-- MCP 端点：`http://<服务器>:8080/mcp`（Bearer API key）
+- 管理后台：`http://<服务器>:54930`（端口可用 `DOCSPACE_PORT` 修改）
+- MCP 端点：`http://<服务器>:54930/mcp`（Bearer API key）
 - MinIO 控制台：`http://<服务器>:9001`
 
-> **重要**：部署后务必在 `deploy/.env` 中将 `DOCSPACE_PUBLIC_BASE_URL` 设置为服务器对外可访问的地址（如 `http://your-server-ip:8080`）。
+> **重要**：部署后务必在 `deploy/.env` 中将 `DOCSPACE_PUBLIC_BASE_URL` 设置为服务器对外可访问的地址（如 `http://your-server-ip:54930`）。
 > 图片签名 URL 从该地址生成，默认 `127.0.0.1` 会导致客户端获取不到图片。
 
 首次初始化（容器内）：
@@ -214,10 +227,10 @@ docker compose up -d --build
 
 # 5. 验证服务状态
 docker compose ps             # 三个服务都要 running/healthy
-curl -I http://127.0.0.1:8080/ | head -1   # 期望 HTTP/1.1 200
+curl -I http://127.0.0.1:54930/ | head -1   # 期望 HTTP/1.1 200
 
 # 6. 验证 MCP 端点
-curl -s -X POST http://127.0.0.1:8080/mcp \
+curl -s -X POST http://127.0.0.1:54930/mcp \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer <你的API_KEY>" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1"}}}'
@@ -228,7 +241,7 @@ curl -s -X POST http://127.0.0.1:8080/mcp \
 - 旧数据不会丢失（MySQL/MinIO/views 数据在三个命名卷中，重建容器不丢数据）。
 - 如果 `.env` 有新增配置项（如 `DOCSPACE_LLM_MODEL`），需手动编辑 `deploy/.env` 追加（见下方配置项表）。
 - 前端会随镜像重建自动更新（nginx 托管的静态文件在 `web/dist/` 中，构建时打包进镜像）。
-- **`DOCSPACE_PUBLIC_BASE_URL` 务必改为服务器对外地址**：Cloud 部署后图片签名 URL 从该地址生成，默认 `http://127.0.0.1:8000` 会导致客户端获取不到图片。正确示例：`DOCSPACE_PUBLIC_BASE_URL=http://your-server-ip:8080`
+- **`DOCSPACE_PUBLIC_BASE_URL` 务必改为服务器对外地址**：Cloud 部署后图片签名 URL 从该地址生成，默认 `http://127.0.0.1:8000` 会导致客户端获取不到图片。正确示例：`DOCSPACE_PUBLIC_BASE_URL=http://your-server-ip:54930`
 
 #### OCR 环境一致性核验
 
@@ -294,7 +307,7 @@ cd web && npm run build  # 或 npm run dev 热更新
 | `DOCSPACE_LLM_BASE_URL` | （空） | LLM 文本模型 API 端点；留空则复用 `DOCSPACE_VISION_BASE_URL` |
 | `DOCSPACE_LLM_API_KEY` | （空） | LLM 文本模型 API Key；留空则复用 `DOCSPACE_VISION_API_KEY` |
 | `DOCSPACE_LLM_MODEL` | qwen-plus | LLM 文本模型名（用于资质库归集文本判断） |
-| `DOCSPACE_PUBLIC_BASE_URL` | http://127.0.0.1:8000 | 资源访问通道（`/assets/` 签名 URL）的对外基础地址 |
+| `DOCSPACE_PUBLIC_BASE_URL` | http://127.0.0.1:54930 | 资源访问通道（`/assets/` 签名 URL）的对外基础地址（交付部署必须改为对外地址） |
 | `DOCSPACE_LOCAL_STORAGE_DIR` | .local_storage | 本地存储目录（`USE_LOCAL_STORAGE=true` 时原文件落盘位置） |
 | `DOCSPACE_TEXT_MODEL` | qwen-vl-max | 资质库归集文本判断模型（旧配置项，已由 `DOCSPACE_LLM_MODEL` 替代，保留向后兼容） |
 | `DOCSPACE_MAX_READ_LINES` | 1000 | MCP `read` 工具单次返回行数硬上限 |

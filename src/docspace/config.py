@@ -4,6 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="DOCSPACE_")
 
+    # 运行环境：production | development（生产环境强制校验 admin_secret）
+    env: str = "development"
     db_url: str = "mysql+pymysql://docspace:docspace@localhost:3306/docspace"
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "docspace"

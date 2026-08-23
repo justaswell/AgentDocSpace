@@ -1,12 +1,9 @@
 <template>
-  <div>
-    <el-alert type="warning" :closable="false" style="margin-bottom: 14px"
-              title="⚠ 厂商视角：您正以厂商身份查看，所有操作会作用于客户实例" />
-    <el-card>
-      <div class="toolbar">
-        <span class="title">客户实例</span>
-        <span class="spacer" />
-      </div>
+  <div class="ds-page">
+    <h1 class="ds-page-title">客户实例</h1>
+    <p class="ds-page-sub">厂商视角：您正以厂商身份查看，所有操作会作用于客户实例</p>
+
+    <div class="ds-sheet">
       <el-table :data="instances" stripe empty-text="暂无客户实例">
         <el-table-column prop="name" label="客户" min-width="160" />
         <el-table-column prop="documents" label="文档数" width="100" />
@@ -14,13 +11,13 @@
           <template #default="{ row }">{{ fmtBytes(row.storage_bytes) }}</template>
         </el-table-column>
         <el-table-column prop="last_activity" label="最近活动" min-width="180" />
-        <el-table-column label="操作" width="100">
+        <el-table-column label="操作" width="110">
           <template #default="{ row }">
-            <el-button link type="primary" @click="enter(row)">进入管理</el-button>
+            <el-button link type="primary" size="small" @click="enter(row)">进入管理</el-button>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </div>
   </div>
 </template>
 
@@ -63,9 +60,3 @@ onBeforeUnmount(() => {
   if (pollTimer.value) clearInterval(pollTimer.value)
 })
 </script>
-
-<style scoped>
-.toolbar { display: flex; align-items: center; margin-bottom: 14px; }
-.title { font-weight: 600; }
-.spacer { flex: 1; }
-</style>

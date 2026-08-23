@@ -9,6 +9,35 @@ from docspace.db import session_scope
 import logging
 _logger = logging.getLogger("docspace.qualification")
 
+# ---- M15: Monkey-patch FastMCP 同步工具到线程池执行 ----
+# FastMCP 1.29 对同步 def 工具直接在事件循环中调用（func_metadata.py:96），
+# 任何慢 I/O（DB/LLM/文件）都会阻塞整个 uvicorn 事件循环导致全站 504。
+# 此 patch 将同步工具函数包装为异步（通过 anyio.to_thread.run_sync 走线程池），
+# 不阻塞事件循环。async 工具不受影响。ContextVar (current_user) 由 anyio 自动传播。
+import anyio
+import mcp.server.fastmcp.utilities.func_metadata as _fm
+
+_orig_call_fn = _fm.FuncMetadata.call_fn_with_arg_validation
+
+
+async def _patched_call_fn(self, fn, fn_is_async, arguments_to_validate,
+                           arguments_to_pass_directly):
+    """将同步工具函数包装为线程池执行，避免阻塞事件循环。"""
+    if not fn_is_async:
+        _orig_fn = fn
+
+        async def _async_wrapped(**kwargs):
+            return await anyio.to_thread.run_sync(lambda: _orig_fn(**kwargs))
+
+        return await _orig_call_fn(self, _async_wrapped, True,
+                                   arguments_to_validate,
+                                   arguments_to_pass_directly)
+    return await _orig_call_fn(self, fn, fn_is_async, arguments_to_validate,
+                               arguments_to_pass_directly)
+
+
+_fm.FuncMetadata.call_fn_with_arg_validation = _patched_call_fn
+
 # ---- 改动 9 服务端上下文安全带：返回体积兜底 ----
 # read/search 的行数/条数上限在 services/search 层已生效；这里是最后一道
 # 防线——json 序列化超 max_return_bytes 时，递归截断最大的字符串字段
@@ -82,12 +111,16 @@ def _bounded_result(func):
 
 # json_response=True：streamable-HTTP 用 JSON 响应（MCP 规范合法模式），
 # 对真实 agent 客户端（Claude Code 等）兼容，也便于测试与调试
+# stateless_http=True：无状态模式，每次请求创建临时 transport，不追踪 session。
+# 解决服务端重启后客户端持有旧 session ID 导致 404 "Session not found" 的问题。
+# 代价：不支持 SSE 流式响应（本项目全部同步工具，不需要流式）。
 # transport_security：默认仅放行 127.0.0.1/localhost（DNS rebinding 保护），
 # 个人调试环境需支持局域网 IP 直接访问，故关闭 Host 校验；
 # 生产部署建议恢复白名单（enable_dns_rebinding_protection=True + 显式 allowed_hosts）
 mcp = FastMCP(
     "docspace",
     json_response=True,
+    stateless_http=True,
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=False,
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
@@ -110,6 +143,9 @@ def reset_session_manager() -> None:
     里启动），而 FastMCP 的 manager 是实例级懒缓存（streamable_http_app 首次
     调用时创建）。多测试模块各自进 lifespan 需独立实例——置 None 让下次
     streamable_http_app() 重建。生产 uvicorn 只调用一次 lifespan，无需此函数。
+
+    stateless 模式下 session manager 不追踪 session（每次请求独立 transport），
+    但 run() 仍需执行一次以初始化 task group。
     """
     mcp._session_manager = None
 
@@ -196,24 +232,18 @@ def get_images(path: str, refresh: bool = False) -> dict:
 
 
 @mcp.tool(name="collect_qualifications",
-          description="资质归集：从资质库读取已归集资质清单（含分类/领域/有效期，可按类别/领域过滤；每条附来源文档路径与图片访问 URL（10 分钟时效）；refresh=true 重新归集后返回；无资质库权限返回空清单+note")
+           description="资质归集：从资质库读取已归集资质清单（含分类/领域/有效期，可按类别/领域过滤；每条附来源文档路径与图片访问 URL（10 分钟时效）；无资质库权限返回空清单+note")
 @_bounded_result
 def collect_qualifications(department: str | None = None, path: str | None = None,
                            category: str | None = None, domain: str | None = None,
                            refresh: bool = False) -> dict:
-    from docspace.qualifications import (list_qualifications as services_list_qualifications,
-                                         refresh_qualifications as services_refresh_qualifications)
+    """M17: MCP 只读资质库，不再支持 refresh 触发归集。归集由前端手动触发。"""
+    from docspace.qualifications import list_qualifications as services_list_qualifications
 
     user = _user()
+    if refresh:
+        return {"qualifications": [], "note": "资质归集请通过管理后台手动触发，MCP 不再支持 refresh 归集"}
     with session_scope() as session:
-        if refresh:
-            # refresh=true 重新归集：依赖 LLM 判断（OCR 内置，但逐页判断走 LLM），
-            # 先检查 LLM 可用性，不可用拒绝归集并说明原因，避免空跑
-            from docspace.vision import check_llm
-            llm = check_llm()
-            if not llm["ok"]:
-                return {"qualifications": [], "note": f"LLM 不可用，无法重新归集：{llm['error']}"}
-            return services_refresh_qualifications(session, user, department, path)
         return services_list_qualifications(session, user, category, domain,
                                             department, path)
 

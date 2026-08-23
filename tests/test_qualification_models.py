@@ -22,7 +22,7 @@ def _setup(tmp_path):
 def test_upgrade_adds_is_qualification_column_and_table(tmp_path):
     tid = _setup(tmp_path)
     version = upgrade_engine()
-    assert version == "m11"
+    assert version == "m17"
     with session_scope() as session:
         dept = session.query(Department).filter(
             Department.tenant_id == tid, Department.is_qualification.is_(True)).first()
@@ -36,12 +36,15 @@ def test_upgrade_adds_is_qualification_column_and_table(tmp_path):
         q = Qualification(tenant_id=tid, department_id=dept.id, source_type="manual",
                           document_id=doc.id, page=1, seq=1, asset_index=1,
                           name="营业执照", category="营业执照",
-                          valid_until=date(2027, 12, 31))
+                          valid_until=date(2027, 12, 31),
+                          description="测试描述", details="- 统一社会信用代码: 9123")
         session.add(q)
         session.commit()
     with session_scope() as session:
         q = session.query(Qualification).first()
         assert q.category == "营业执照" and q.valid_until == date(2027, 12, 31)
+        assert q.description == "测试描述"
+        assert q.details == "- 统一社会信用代码: 9123"
 
 
 def test_upgrade_idempotent(tmp_path):

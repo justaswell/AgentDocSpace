@@ -1,59 +1,70 @@
 <template>
-  <div>
-    <el-card>
-      <div class="toolbar">
-        <el-select v-model="dept" placeholder="部门空间" style="width: 160px" @change="load">
-          <el-option label="全部部门" value="" />
-          <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
-        </el-select>
-        <span class="spacer" />
-        <el-input v-model="keyword" placeholder="搜索文件名" clearable style="width: 200px"
-                  @keyup.enter="search" @clear="search" />
-        <el-button @click="search">搜索</el-button>
-        <el-button type="primary" plain @click="openWiki">WIKI</el-button>
-        <input ref="dirInput" type="file" webkitdirectory multiple hidden @change="onDirSelected" />
-        <input ref="fileInput" type="file" multiple hidden @change="onFileSelected" />
-        <el-button :disabled="!dept" @click="dirInput.click()">选择文件夹</el-button>
-        <el-button :disabled="!dept" @click="fileInput.click()">选择文件</el-button>
-        <el-button type="primary" :disabled="!dept || !pendingFiles.length || uploading"
-                   :loading="uploading" @click="uploadBatch">
-          上传 {{ pendingFiles.length }} 个文件
-        </el-button>
-        <!-- R2 改动 11：全选/取消全选（勾选全部叶子文档） -->
-        <el-button :disabled="!docs.length" @click="toggleSelectAll">
-          {{ allSelected ? '取消全选' : '全选' }}
-        </el-button>
-        <!-- R2 改动 11：多选批量操作（仅叶子文档可勾选） -->
-        <el-popconfirm v-if="checkedDocs.length"
-                       :title="`确认删除选中的 ${checkedDocs.length} 篇文档？删除后 agent 无法读取且不可恢复`"
-                       @confirm="batchDelete">
-          <template #reference><el-button type="danger" plain :disabled="uploading">批量删除（{{ checkedDocs.length }}）</el-button></template>
-        </el-popconfirm>
-        <el-button v-if="checkedDocs.length" type="warning" plain
-                   :disabled="uploading || anyProcessing || !visionConfigured"
-                   :title="!visionConfigured ? '请先在系统设置中配置视觉 API' : ''"
-                   @click="batchTranscribe">
-          深度解析（{{ checkedDocs.length }}）
-        </el-button>
-        <!-- R2 改动 11：一键清空当前筛选部门（强确认防误删） -->
-        <el-button type="danger" :disabled="!dept || uploading" @click="clearDept">清空部门</el-button>
+  <div class="ds-page docs-page">
+    <h1 class="ds-page-title">文档管理</h1>
+    <p class="ds-page-sub">部门空间下的文档树，支持上传、预览与深度解析</p>
+
+    <div class="ds-sheet">
+      <div class="ds-toolbar">
+        <!-- 组1：筛选 -->
+        <div class="ds-btn-group">
+          <el-select v-model="dept" placeholder="部门空间" style="width: 160px" @change="load">
+            <el-option label="全部部门" value="" />
+            <el-option v-for="d in depts" :key="d.id" :label="d.name" :value="d.name" />
+          </el-select>
+          <el-input v-model="keyword" placeholder="搜索文件名" clearable style="width: 200px"
+                    @keyup.enter="search" @clear="search" />
+          <el-button @click="search">搜索</el-button>
+        </div>
+        <!-- 组2：上传 -->
+        <div class="ds-btn-group">
+          <input ref="dirInput" type="file" webkitdirectory multiple hidden @change="onDirSelected" />
+          <input ref="fileInput" type="file" multiple hidden @change="onFileSelected" />
+          <el-button :disabled="!dept" @click="dirInput.click()">选择文件夹</el-button>
+          <el-button :disabled="!dept" @click="fileInput.click()">选择文件</el-button>
+          <el-button type="primary" :disabled="!dept || !pendingFiles.length || uploading"
+                     :loading="uploading" @click="uploadBatch">
+            上传 {{ pendingFiles.length }} 个文件
+          </el-button>
+        </div>
+        <!-- 组3：批量操作 -->
+        <div class="ds-btn-group">
+          <el-button :disabled="!docs.length" @click="toggleSelectAll">
+            {{ allSelected ? '取消全选' : '全选' }}
+          </el-button>
+          <el-popconfirm v-if="checkedDocs.length"
+                         :title="`确认删除选中的 ${checkedDocs.length} 篇文档？删除后 agent 无法读取且不可恢复`"
+                         @confirm="batchDelete">
+            <template #reference><el-button type="danger" plain :disabled="uploading">批量删除（{{ checkedDocs.length }}）</el-button></template>
+          </el-popconfirm>
+          <el-button v-if="checkedDocs.length" type="warning" plain
+                     :disabled="uploading || anyProcessing || !visionConfigured"
+                     :title="!visionConfigured ? '请先在系统设置中配置视觉 API' : ''"
+                     @click="batchTranscribe">
+            深度解析（{{ checkedDocs.length }}）
+          </el-button>
+        </div>
+        <span class="ds-spacer" />
+        <!-- 组4：知识库与高危操作 -->
+        <div class="ds-btn-group">
+          <el-button type="primary" plain @click="openWiki">WIKI</el-button>
+          <el-button type="danger" :disabled="!dept || uploading" @click="clearDept">清空部门</el-button>
+        </div>
       </div>
-      <div v-if="skipped.length" style="color: #e6a23c; font-size: 13px; margin-bottom: 10px">
+
+      <div v-if="skipped.length" class="skip-hint">
         已跳过 {{ skipped.length }} 个不支持的文件：{{ skipped.slice(0, 5).join('、') }}{{ skipped.length > 5 ? ' 等' : '' }}
       </div>
-      <el-tree ref="treeRef" :data="treeData" node-key="key" default-expand-all
+
+      <el-tree ref="treeRef" :data="treeData" node-key="key"
                show-checkbox check-strictly :props="{ disabled: 'disabled' }"
                :expand-on-click-node="false" empty-text="还没有文档，点击右上角「选择文件夹」或「选择文件」上传"
-               @check="onCheck">
+               @check="onCheck" @node-expand="onNodeExpand" @node-collapse="onNodeCollapse">
         <template #default="{ data }">
           <div v-if="data.doc" class="doc-node">
-            <!-- M10：图片格式文档行内缩略图（点击打开预览面板） -->
-            <el-image v-if="data.doc.thumb_url" :src="assetUrl(data.doc.thumb_url)"
-                      fit="cover" class="doc-thumb" @click.stop="preview(data.doc)" />
-            <span class="doc-name">{{ data.doc.path }}</span>
-            <el-tag size="small" :type="data.doc.status === 'ready' ? 'success' : 'info'">
+            <span class="doc-name" :title="data.doc.path">{{ data.doc.path }}</span>
+            <span class="ds-pill doc-status" :class="`status-${data.doc.status}`">
               {{ statusText(data.doc.status) }}
-            </el-tag>
+            </span>
             <span class="doc-meta">{{ data.doc.format }} · {{ fmtBytes(data.doc.size_bytes) }} · {{ data.doc.updated_at }}</span>
             <span class="doc-actions">
               <el-switch :model-value="data.doc.is_exportable" size="small"
@@ -61,21 +72,23 @@
               <!-- R3：行内深度解析（VLM 语义层；OCR 文字层已随上传全自动） -->
               <el-button v-if="canTranscribe(data.doc)" link type="warning" size="small"
                          :disabled="anyProcessing" @click.stop="transcribeOne(data.doc)">深度解析</el-button>
-              <el-button link type="primary" size="small" @click.stop="preview(data.doc)">预览</el-button>
+              <el-button link size="small" :type="data.doc.has_assets ? 'primary' : 'info'"
+                         @click.stop="preview(data.doc)">预览</el-button>
               <el-button link type="primary" size="small" @click.stop="download(data.doc)">下载</el-button>
               <el-popconfirm title="删除后 agent 将无法读取该文档，且不可恢复" @confirm="remove(data.doc)">
                 <template #reference><el-button link type="danger" size="small" @click.stop>删除</el-button></template>
               </el-popconfirm>
             </span>
           </div>
-          <span v-else class="dir-node">📁 {{ data.label }}</span>
+          <span v-else class="dir-node"><span class="dir-icon">📁</span> {{ data.label }}</span>
         </template>
       </el-tree>
-      <el-card v-if="pendingFiles.length || results.length" style="margin-top: 16px">>
-        <template #header>
-          本次上传
-          <el-progress v-if="uploading" :percentage="progress" style="margin-top: 6px" />
-        </template>
+
+      <div v-if="pendingFiles.length || results.length" class="upload-panel">
+        <div class="upload-panel-head">
+          <span class="upload-title">本次上传</span>
+          <el-progress v-if="uploading" :percentage="progress" :stroke-width="6" class="upload-progress" />
+        </div>
         <el-table :data="results.length ? results : pendingFiles" size="small" max-height="320">
           <el-table-column prop="path" label="文件" min-width="260" />
           <el-table-column label="大小" width="100">
@@ -90,8 +103,8 @@
             </template>
           </el-table-column>
         </el-table>
-      </el-card>
-    </el-card>
+      </div>
+    </div>
 
     <!-- llmwiki 知识库构建弹窗 -->
     <el-dialog v-model="wikiVisible" title="构建知识库（llmwiki）" width="720px">
@@ -157,7 +170,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api, { assetUrl } from '../api'
 import { DEFAULT_CATEGORIES, DEFAULT_EXTRACTION, PROMPT_TEMPLATE } from './wikiPrompt'
@@ -175,6 +188,26 @@ const checkedDocs = computed(() => docs.value.filter((d) => checkedDocIds.value.
 const anyProcessing = computed(() => docs.value.some((d) => d.status === 'processing'))
 let fastPollTimer = null   // 3s fast polling (processing docs)
 let slowPollTimer = null   // 10s slow polling (idle auto-refresh)
+
+// ---- 树形展开/折叠状态保持（防轮询刷新丢失）----
+const expandedKeys = new Set()
+
+function onNodeExpand(data) {
+  expandedKeys.add(data.key)
+}
+
+function onNodeCollapse(data) {
+  expandedKeys.delete(data.key)
+}
+
+function restoreExpanded() {
+  if (!treeRef.value) return
+  const nodesMap = treeRef.value.store.nodesMap
+  for (const key of expandedKeys) {
+    const node = nodesMap[key]
+    if (node && !node.isLeaf && !node.expanded) node.expand()
+  }
+}
 
 function onCheck() {
   checkedDocIds.value = (treeRef.value?.getCheckedNodes() || [])
@@ -350,6 +383,8 @@ async function load() {
   // 不分页：/api/admin/docs 不传 page 时返回全量平铺数组（树形一次渲染完整目录）
   docs.value = Array.isArray(docsData) ? docsData : (docsData.items || [])
   depts.value = deptRows
+  // 轮询刷新后恢复用户展开状态（el-tree 重建节点树会丢失展开/折叠）
+  nextTick(restoreExpanded)
   onCheck()  // 数据刷新后同步勾选状态（load 可能删除了文档）
   // R2 改动 11：有 processing 行时 3s 轮询，全部非 processing 停止
   if (anyProcessing.value) scheduleFastPoll()
@@ -411,6 +446,13 @@ const previewText = ref('')
 const previewSrcList = computed(() => previewAssets.value.map((a) => assetUrl(a.url)))
 
 async function preview(doc) {
+  // 无解析图：提示重解析（灰色按钮仍可点击，但给出引导）
+  if (!doc.has_assets) {
+    await ElMessageBox.alert(
+      '此文档没有被解析出图片，请尝试重新解析。',
+      '提示', { confirmButtonText: '知道了' })
+    return
+  }
   previewVisible.value = true
   previewTitle.value = `${doc.dept}/${doc.path}`
   previewLoading.value = true
@@ -512,22 +554,57 @@ onBeforeUnmount(stopAllPoll)
 </script>
 
 <style scoped>
-.toolbar { display: flex; gap: 12px; margin-bottom: 14px; }
-.spacer { flex: 1; }
-.doc-node { display: flex; align-items: center; gap: 8px; width: 100%; padding-right: 8px; }
-.doc-thumb { width: 36px; height: 36px; border: 1px solid #e4e7ed; border-radius: 4px; cursor: pointer; flex-shrink: 0; }
-.doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.doc-meta { color: #909399; font-size: 12px; white-space: nowrap; }
-.doc-actions { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-.dir-node { color: #606266; font-size: 13px; }
-:deep(.el-tree-node__content) { height: 34px; }
-.preview-loading { padding: 40px; text-align: center; color: #909399; }
+.docs-page { max-width: 1180px; }
+
+.skip-hint { color: var(--ds-warning); font-size: 13px; margin-bottom: 10px; }
+
+.doc-node { display: flex; align-items: center; gap: 10px; width: 100%; padding-right: 8px; }
+.doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--ds-body); }
+.doc-meta { color: var(--ds-muted-soft); font-size: 12px; white-space: nowrap; }
+.doc-actions { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.dir-node { color: var(--ds-body); font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.dir-icon { font-size: 14px; }
+
+.doc-status { padding: 1px 10px; font-size: 12px; }
+.status-ready { background: var(--ds-primary-soft); color: var(--ds-primary-active); }
+.status-pending { background: var(--ds-surface-soft); color: var(--ds-muted); }
+.status-failed { background: var(--ds-selection); color: var(--ds-error); }
+
+:deep(.el-tree-node__content) { height: 38px; }
+:deep(.el-tree) { background: transparent; --el-tree-node-hover-bg-color: var(--ds-surface-soft); }
+
+.skip-hint { color: var(--ds-warning); font-size: 13px; margin-bottom: 10px; }
+
+.upload-panel {
+  margin-top: 20px;
+  border-top: 1px solid var(--ds-hairline-soft);
+  padding-top: 16px;
+}
+.card-panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.upload-title {
+  font-family: var(--ds-font-ui);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ds-ink);
+}
+.upload-progress { flex: 1; max-width: 320px; }
+
+.preview-loading { padding: 40px; text-align: center; color: var(--ds-muted); }
 .preview-grid { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
-.preview-img { max-width: 100%; max-height: 420px; border: 1px solid #e4e7ed; border-radius: 4px; }
+.preview-img { max-width: 100%; max-height: 420px; border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-md); }
 .thumb-cell { width: 180px; text-align: center; }
-.thumb-img { width: 180px; height: 140px; border: 1px solid #e4e7ed; border-radius: 4px; }
-.thumb-meta { font-size: 12px; color: #909399; margin-top: 4px; }
+.thumb-img { width: 180px; height: 140px; border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-md); }
+.thumb-meta { font-size: 12px; color: var(--ds-muted-soft); margin-top: 4px; }
 .preview-text { margin-top: 16px; }
-.preview-text-head { font-size: 13px; color: #e6a23c; margin-bottom: 8px; }
-.preview-pre { white-space: pre-wrap; background: #f5f7fa; padding: 12px; border-radius: 4px; max-height: 300px; overflow: auto; font-size: 13px; }
+.preview-text-head { font-size: 13px; color: var(--ds-warning); margin-bottom: 8px; }
+.preview-pre {
+  white-space: pre-wrap;
+  background: var(--ds-surface-soft);
+  padding: 12px;
+  border-radius: var(--ds-radius-md);
+  max-height: 300px;
+  overflow: auto;
+  font-size: 13px;
+  color: var(--ds-body);
+}
 </style>

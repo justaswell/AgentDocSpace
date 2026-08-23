@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import hashlib
 import logging
 import shutil
@@ -46,24 +46,25 @@ QUALIFICATION_TEXT_PROMPT = (
     "以下是一份文档某一页的全文（可能含 OCR 提取文字，非原文）。"
     "判断这一页是否包含资质证明文件（营业执照、许可证、认证证书、其他资质证书等）"
     "本身的证照内容——单纯文字提及证照不算。\n\n"
+    "【最高优先级】只在页面中出现证照本体时才输出条目。"
+    "证照本体 = 证书/执照/批文本身，含名称、编号、发证机关、有效期、印章等证照要素。\n\n"
     "严格规则（必须同时满足才输出条目）：\n"
-    "1. 必须是资质证书/执照/批文本身的内容，而非对资质的文字描述、文章叙述、新闻报道。\n"
-    "2. 必须具备证照实体的信息健全性特征：至少包含「证书/执照名称 + 编号 + 发证机关/机构 + 有效期/日期」中的 3 项以上，"
-    "或呈现明显的证照表格排版（栏目式字段：名称/编号/机构/经营范围/有效期限等）。\n"
-    "3. 只有零散词汇（如单独出现「营业执照」「许可证」字样）而无完整证照要素，视为文字提及，不算。\n"
-    "4. 招标文件/采购要求中「投标人需具备XXX资质」「需提供XXX证书」等资格要求条款，"
-    "属于要求而非资质本体，一律不算。\n"
-    "5. 知识库/档案文章中「公司通过了XXX认证」「荣获XXX称号」等叙述性描述，不算。\n"
-    "6. 单纯列出资质名称清单（无证书编号/印章/表格等证照要素），不算。\n"
-    "7. 身份证（含公民身份号码/居民身份证号码字段、姓名+身份证号排版）一律不算，不归集。\n\n"
+    "1. 必须是资质证书/执照/批文本身的内容，而非文字描述、文章叙述、新闻报道、"
+    "招标文件中「投标人需具备/需提供」等资格要求条款，或无编号/印章/表格的资质名称清单。\n"
+    "2. 至少具备「名称 + 编号 + 发证机关 + 有效期/日期」中的 3 项，"
+    "或呈现明显的证照表格排版（栏目式字段）。\n"
+    "3. 身份证一律不算，不归集。\n"
+    "4. valid_until 是到期日不是签发日，只有签发日则留空。\n\n"
     "输出 JSON 数组（该页可能多张，0..N 条），每条："
     '{{"is_qualification": bool, "category": "营业执照|许可证|认证证书|其他", '
-    '"domain": "领域（如 安全生产/食品/建筑，不确定留空字符串）", '
-    '"name": "资质名称（简短）", "org": "颁发机构（没有留空字符串）", '
-    '"valid_until": "有效期 YYYY-MM-DD（没有留空字符串）", '
+    '"domain": "领域（不确定留空）", '
+    '"name": "资质完整名称（含主体名称）", '
+    '"org": "颁发机构（没有留空）", '
+    '"valid_until": "到期日 YYYY-MM-DD（没有留空）", '
+    '"description": "一句话简要描述（用于检索匹配）", '
+    '"details": "资质关键信息，用紧凑键值对格式输出（如：统一社会信用代码:xxx, 注册资本:xxx, 法定代表人:xxx, 经营范围:xxx），原文有什么写什么，禁止编造，没有的不写，无需逐行 markdown 列出", '
     '"confidence": "high|low"}}。\n'
-    "confidence 判定：证照要素齐全（名称+编号+机构+有效期多数具备）→ high；"
-    "仅部分要素具备但形态清晰 → low。\n"
+    "要素齐全→high，仅部分具备→low。"
     "若都不是，输出空数组 []。\n"
     "以下是页面文字：\n{text}"
 )
@@ -71,12 +72,14 @@ QUALIFICATION_TEXT_PROMPT = (
 QUALIFICATION_PROMPT = (
     "判断这张图片是否属于资质证明文件（资质证书、营业执照、许可证、认证证书等）。"
     "严格标准：必须是证书/执照/批文本身（含名称、编号、发证机关、有效期、印章/红章等"
-    "证照要素或明显证照排版）；单纯提及资质、文章插图、场景照片、流程图、身份证"
-    "（含公民身份号码/身份证号码字段、姓名+身份证号排版）一律不算，不归集。\n"
+    "证照要素或明显证照排版）；单纯提及资质、文章插图、场景照片、流程图、身份证一律不算。\n"
     '若是，仅输出 JSON 数组（一张图通常 1 条）：[{"is_qualification": true, '
     '"category": "营业执照|许可证|认证证书|其他", "domain": "领域（不确定留空）", '
-    '"name": "资质名称（简短）", "org": "颁发机构（没有留空）", '
-    '"valid_until": "有效期 YYYY-MM-DD（没有留空）", '
+    '"name": "资质完整名称（含主体名称）", '
+    '"org": "颁发机构（没有留空）", '
+    '"valid_until": "到期日 YYYY-MM-DD（没有留空）", '
+    '"description": "一句话简要描述（用于检索匹配）", '
+    '"details": "资质关键信息，用紧凑键值对格式输出（如：证书编号:xxx, 发证日期:xxx, 有效期:xxx, 许可范围:xxx），原文有什么写什么，禁止编造，没有的不写，无需逐行 markdown 列出", '
     '"confidence": "high|low"}]。要素齐全→high，仅部分具备→low。\n'
     '若不是，仅输出 JSON：{"is_qualification": false}'
 )
@@ -261,7 +264,8 @@ def judge_qualification_text(session, tenant_id: int, document_id: int, page: in
     payload = {
         "model": _llm_model,
         "messages": [{"role": "user",
-                      "content": QUALIFICATION_TEXT_PROMPT.format(text=text[:4000])}],
+                      "content": QUALIFICATION_TEXT_PROMPT.format(text=text)}],
+        "temperature": 0,
     }
     resp = httpx.post(f"{_llm_url}/chat/completions",
                       headers={"Authorization": f"Bearer {_llm_key}"},
@@ -317,6 +321,7 @@ def judge_qualification(session, tenant_id: int, document_id: int, page: int,
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
             ],
         }],
+        "temperature": 0,
     }
     resp = httpx.post(f"{settings.vision_base_url.rstrip('/')}/chat/completions",
                       headers={"Authorization": f"Bearer {settings.vision_api_key}"},

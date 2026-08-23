@@ -32,18 +32,14 @@ def ocr_unavailable(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_qual_worker(monkeypatch):
-    """R4：测试环境禁用资质后台 worker + 清空全局队列。
+    """R4：测试环境禁用资质后台 worker（M15: DB 持久化后无需清空队列）。
 
-    原因：ingest_document 会把 doc_id 入全局队列；若某用例跑 lifespan
-    （audit 用例）会启动真实 daemon 线程消费队列——消费时用「当前测试的
-    sqlite」执行 sync_qualifications（doc_id 撞号即误写其他库：建资质库
-    部门、commit），污染后续用例（曾致 test_user_management T3/T4 与
-    deep_parse 用例断言漂移）。后台归集行为由用例直接调 sync_qualifications 覆盖。
+    原因：ingest_document 会往 DB 写 pending 的 CollectTask；若某用例跑 lifespan
+    会启动真实 daemon 线程消费任务——消费时用「当前测试的 sqlite」执行
+    sync_qualifications（doc_id 撞号即误写其他库），污染后续用例。
+    后台归集行为由用例直接调 sync_qualifications 覆盖。
     """
-    import queue
-
     import docspace.qualifications as qual_mod
 
-    qual_mod._qual_queue = queue.Queue()  # 换新队列实例（清空残留）
     monkeypatch.setattr(qual_mod, "start_qual_worker", lambda: None)
     yield

@@ -57,7 +57,7 @@ services:
       DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
       DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}
     ports:
-      - "${DOCSPACE_PORT:-8080}:80"
+      - "${DOCSPACE_PORT:-54930}:80"
     volumes:
       - views_data:/data/views
 

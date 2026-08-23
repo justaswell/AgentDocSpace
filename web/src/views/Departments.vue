@@ -1,9 +1,12 @@
 <template>
-  <div>
-    <el-card>
-      <div class="toolbar">
+  <div class="ds-page">
+    <h1 class="ds-page-title">部门管理</h1>
+    <p class="ds-page-sub">部门空间与共享区管理</p>
+
+    <div class="ds-sheet">
+      <div class="ds-toolbar">
         <el-button type="primary" @click="deptDialog = true">新建部门</el-button>
-        <span class="spacer" />
+        <span class="ds-spacer" />
       </div>
       <el-table :data="rows" stripe empty-text="暂无部门空间">
         <el-table-column prop="name" label="部门" min-width="160" />
@@ -19,7 +22,7 @@
           <template #default="{ row }">
             <el-popconfirm :title="row.doc_count ? '部门下还有文档，无法删除' : '确认删除该部门？'"
                            @confirm="removeDept(row)">
-              <template #reference><el-button link type="danger">删除</el-button></template>
+              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
             </el-popconfirm>
           </template>
         </el-table-column>
@@ -29,7 +32,7 @@
                      v-model:current-page="currentPage" v-model:page-size="pageSize"
                      :page-sizes="[10, 15, 20]" background
                      @size-change="load" @current-change="load" />
-    </el-card>
+    </div>
 
     <!-- 新建部门弹窗 -->
     <el-dialog v-model="deptDialog" title="新建部门" width="420px">
@@ -90,8 +93,3 @@ onBeforeUnmount(() => {
   if (pollTimer.value) clearInterval(pollTimer.value)
 })
 </script>
-
-<style scoped>
-.toolbar { display: flex; margin-bottom: 14px; }
-.spacer { flex: 1; }
-</style>

@@ -94,3 +94,50 @@ def test_delete_and_recollect(tmp_path, monkeypatch):
     assert r.status_code == 200
     r = c.get("/api/admin/qualifications", headers=h)
     assert r.json()["total"] == 0  # 软删后列表不返回
+
+
+def test_docs_tree_and_recollect_docs(tmp_path, monkeypatch):
+    """M17: docs-tree 返回部门+文档树；recollect-docs 多选归集。"""
+    import docspace.qualifications as qual_mod
+    import docspace.vision as vision_mod
+    init_engine(f"sqlite:///{tmp_path}/t.db")
+    Base.metadata.create_all(get_engine())
+    monkeypatch.setattr(qual_mod, "judge_page",
+                        lambda session, doc, page, text: [{"is_qualification": True,
+                                                           "category": "许可证",
+                                                           "domain": "安全", "name": "安全生产许可证",
+                                                           "org": "", "valid_until": "", "confidence": "high"}])
+    monkeypatch.setattr(vision_mod, "check_llm", lambda: {"ok": True, "error": None})
+    c, h = _client()
+    # 造一个文档
+    with session_scope() as session:
+        tid = session.query(Tenant).first().id
+        tech = session.query(Department).filter(Department.name == "技术部").first()
+        from docspace.services import ingest_document
+        doc = ingest_document(session, tid, tech.id, "许可.md", "许可.md",
+                              "安全生产许可证 编号 123".encode("utf-8"))
+        session.commit()
+        doc_id = doc.id
+    # docs-tree 接口
+    r = c.get("/api/admin/qualifications/docs-tree", headers=h)
+    assert r.status_code == 200
+    tree = r.json()
+    assert isinstance(tree, list)
+    # 找到技术部节点
+    tech_node = next(n for n in tree if n["name"] == "技术部")
+    assert any(d["id"] == doc_id for d in tech_node["children"])
+    # recollect-docs 接口
+    r = c.post("/api/admin/qualifications/recollect-docs", headers=h,
+               json={"doc_ids": [doc_id]})
+    assert r.status_code == 200
+    assert r.json()["total"] == 1
+    # 等待归集完成（同步等待 worker 线程）
+    import time
+    for _ in range(30):
+        r = c.get("/api/admin/qualifications/recollect/status", headers=h)
+        if not r.json().get("running"):
+            break
+        time.sleep(0.2)
+    r = c.get("/api/admin/qualifications", headers=h)
+    assert r.json()["total"] == 1
+    assert r.json()["items"][0]["source_type"] == "collect"

@@ -41,8 +41,10 @@ def seeded(tmp_path):
 
 
 async def test_http_gate(seeded):
-    """认证闸门 + MCP 协议全链路：无 key → 401；带合法 key → initialize 拿会话，
-    tools/list 返回 list/stat/read 三个工具。
+    """认证闸门 + MCP 协议全链路：无 key → 401；带合法 key → initialize 成功，
+    tools/list 返回 list/stat/read 等工具。
+    stateless 模式：每次请求独立 transport，不追踪 session ID，
+    服务端重启后客户端无需重新 initialize。
     mcp 1.29 的 StreamableHTTPSessionManager 每实例只能 run() 一次，
     与真实 uvicorn 一致（lifespan 只执行一次），故多个断言共用一个 lifespan。"""
     async with _client() as client:
@@ -53,7 +55,7 @@ async def test_http_gate(seeded):
                                             "method": "tools/list", "params": {}},
                               headers=base_headers)
         assert r.status_code == 401
-        # 2) 带合法 key → initialize 建立会话
+        # 2) 带合法 key → initialize（stateless 模式无需 session 追踪）
         auth_headers = {**base_headers, "Authorization": f"Bearer {seeded['tech_key']}"}
         init_resp = await client.post("/mcp", json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -61,12 +63,10 @@ async def test_http_gate(seeded):
                        "clientInfo": {"name": "e2e-test", "version": "0.1"}}},
             headers=auth_headers)
         assert init_resp.status_code == 200
-        session_id = init_resp.headers.get("mcp-session-id")
-        assert session_id
-        # 3) tools/list → 工具列表包含 list/stat/read
+        # 3) tools/list → 工具列表包含 list/stat/read（stateless 模式不需 session ID header）
         list_resp = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 2,
                                                     "method": "tools/list", "params": {}},
-                                      headers={**auth_headers, "Mcp-Session-Id": session_id})
+                                      headers=auth_headers)
         assert list_resp.status_code == 200
         tools = [t["name"] for t in list_resp.json()["result"]["tools"]]
         assert set(tools) >= {"list", "stat", "read", "search", "describe", "find_qa", "record_qa"}

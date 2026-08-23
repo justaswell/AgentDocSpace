@@ -2,6 +2,7 @@
 import json
 import logging
 import mimetypes
+import time
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
@@ -10,11 +11,16 @@ from sqlalchemy import func
 from docspace.admin_auth import create_token, decode_token, verify_password
 from docspace.config import settings
 from docspace.db import session_scope
-from docspace.models import Department, Document, Tenant, User
+from docspace.models import AuditLog, Department, Document, Tenant, User
 from docspace.settings_store import save_settings
 
 router = APIRouter(prefix="/api/admin")
 _logger = logging.getLogger("docspace.qualification")
+
+# VW-02: 登录频率限制（内存字典，5 分钟窗口内 5 次失败后锁定）
+_login_attempts: dict[str, list[float]] = {}
+_LOGIN_WINDOW = 300      # 5 分钟窗口
+_LOGIN_MAX_FAILURES = 5  # 5 次失败后锁定 5 分钟
 
 
 def _auth_header(authorization: str | None = Header(default=None)) -> dict:
@@ -76,17 +82,26 @@ def _visible_user_or_403(session, payload: dict, uid: int) -> User:
 def login(body: dict):
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
+    # VW-02: 登录频率限制——5 分钟窗口内 5 次失败后锁定
+    now = time.time()
+    attempts = [t for t in _login_attempts.get(username, []) if now - t < _LOGIN_WINDOW]
+    if len(attempts) >= _LOGIN_MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="登录失败次数过多，请 5 分钟后重试")
     with session_scope() as session:
         user = session.query(User).filter(User.username == username).first()
         if user is None or not user.password_hash or not verify_password(password, user.password_hash):
+            _login_attempts[username] = attempts + [now]
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         if user.is_deleted:  # D3：已删账号任何入口不可见
+            _login_attempts[username] = attempts + [now]
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         if user.status != "active":
             raise HTTPException(status_code=403, detail="账号已停用")
         # D5：仅 超管 / 部门管理员 / 厂商 可登录管理后台，普通用户走 MCP
         if user.role not in ("admin", "dept_admin", "vendor"):
             raise HTTPException(status_code=403, detail="普通用户不可登录管理后台，请使用 API key 走 MCP 服务")
+        # 登录成功，清除失败记录
+        _login_attempts.pop(username, None)
         token = create_token(user.id, user.tenant_id, user.role, settings.admin_secret)
         return {"token": token,
                 "user": {"id": user.id, "username": user.username,
@@ -110,16 +125,19 @@ def dashboard(payload: dict = Depends(_auth_header)):
             users = session.query(User).filter(User.is_deleted.is_(False)).count()
             storage = session.query(Document).with_entities(
                 func.sum(Document.size_bytes)).scalar() or 0
+            audit_total = session.query(AuditLog).count()
             return {"documents": docs, "departments": depts, "users": users,
-                    "storage_bytes": storage}
+                    "storage_bytes": storage, "audit_total": audit_total}
         docs = session.query(Document).filter(Document.tenant_id == tenant_id).count()
         depts = session.query(Department).filter(Department.tenant_id == tenant_id).count()
         users = session.query(User).filter(
             User.tenant_id == tenant_id, User.is_deleted.is_(False)).count()
         storage = (session.query(func.sum(Document.size_bytes))
                    .filter(Document.tenant_id == tenant_id).scalar()) or 0
+        audit_total = (session.query(AuditLog)
+                       .filter(AuditLog.tenant_id == tenant_id).count())
         return {"documents": docs, "departments": depts, "users": users,
-                "storage_bytes": storage}
+                "storage_bytes": storage, "audit_total": audit_total}
 
 
 # ---------- 客户管理端点（tenant 从 JWT 获取；vendor 进入实例见 Task 5） ----------
@@ -286,14 +304,15 @@ def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
 def _delete_doc_full(session, doc: Document) -> None:
     """删除文档全生命周期（R2 批量共用，逻辑与单删一致）：
     对象存储原文件 + 图片资产（对象存储 + 元数据）+ 视图文件 + ReadableView +
-    VisionCache + 记录行。调用方负责审计与 commit。
+    VisionCache + Qualification + 记录行。调用方负责审计与 commit。
 
-    R3 修复：子表（document_assets/readable_views/vision_cache）用 bulk delete
-    立即执行——ORM session.delete 的排序对无 relationship 的表间顺序不保证，
-    MySQL 下会出现「删 documents 时 assets 残留」的 FK 1451（sqlite 不强制 FK
-    掩盖了该问题，db.py 已为测试强制 PRAGMA foreign_keys=ON）。
+    R3 修复：子表（document_assets/readable_views/vision_cache/qualifications）
+    用 bulk delete 立即执行——ORM session.delete 的排序对无 relationship 的
+    表间顺序不保证，MySQL 下会出现「删 documents 时 assets 残留」的 FK 1451
+    （sqlite 不强制 FK 掩盖了该问题，db.py 已为测试强制 PRAGMA foreign_keys=ON）。
+    qualifications 表（M8+ 引入）同样有 document_id FK，删除文档时须一并清理。
     """
-    from docspace.models import DocumentAsset, ReadableView, VisionCache
+    from docspace.models import DocumentAsset, Qualification, ReadableView, VisionCache
     from docspace.services import _view_path
     from docspace.storage import get_storage
 
@@ -313,6 +332,10 @@ def _delete_doc_full(session, doc: Document) -> None:
     session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).delete()
     session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
     session.query(VisionCache).filter(VisionCache.document_id == doc.id).delete()
+    session.query(Qualification).filter(Qualification.document_id == doc.id).delete()
+    # M15: collect_tasks has document_id FK, must clean up before deleting doc
+    from docspace.models import CollectTask
+    session.query(CollectTask).filter(CollectTask.document_id == doc.id).delete()
     session.delete(doc)
 
 
@@ -659,6 +682,13 @@ def list_users(page: int | None = None, page_size: int = 15,
             visible = _visible_dept_ids(session, payload)
         rows = []
         for u in users:
+            if u.role == "admin":
+                # D8：超管恒全部门，dept_admin 隐式可见（不依赖 UserDepartment）
+                dept_ids = []
+                rows.append({"id": u.id, "username": u.username, "role": u.role,
+                             "status": u.status, "has_key": bool(u.api_key_hash),
+                             "department_ids": dept_ids})
+                continue
             dept_ids = [ud.department_id for ud in session.query(UserDepartment)
                         .filter(UserDepartment.user_id == u.id).all()]
             if visible is not None and not (set(dept_ids) & visible):
@@ -685,6 +715,12 @@ def _validate_user_departments(session, payload: dict, role: str,
     visible = _visible_dept_ids(session, payload)
     if role == "admin":
         # D8：超管恒为全部门，不接收/不存储 UserDepartment
+        # 同时清理历史残留（seed.py 旧版曾给 admin 绑定部门）
+        from docspace.models import UserDepartment, User
+        admin_uids = [u.id for u in session.query(User.id).filter(User.role == "admin").all()]
+        if admin_uids:
+            session.query(UserDepartment).filter(
+                UserDepartment.user_id.in_(admin_uids)).delete(synchronize_session=False)
         return []
     if role == "dept_admin":
         if not dept_ids:
@@ -901,14 +937,16 @@ def list_audit(action: str | None = None, user_id: int | None = None,
                payload: dict = Depends(_auth_header)):
     """审计日志。不传 page 时保持旧行为（按 limit 截断返回数组，兼容 Dashboard）；
     传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。"""
-    from docspace.models import AuditLog
+    from docspace.models import AuditLog, User
 
     if page is not None and page < 1:
         raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
     page_size = max(1, min(page_size, 200))
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        q = session.query(AuditLog).filter(AuditLog.tenant_id == tenant_id)
+        q = (session.query(AuditLog, User.username)
+             .outerjoin(User, AuditLog.user_id == User.id)
+             .filter(AuditLog.tenant_id == tenant_id))
         if action:
             q = q.filter(AuditLog.action == action)
         if user_id:
@@ -917,16 +955,18 @@ def list_audit(action: str | None = None, user_id: int | None = None,
         if page is not None:
             total = q.count()
             rows = q.offset((page - 1) * page_size).limit(page_size).all()
-            items = [{"id": r.id, "user_id": r.user_id, "action": r.action,
+            items = [{"id": r.id, "user_id": r.user_id, "username": uname or "—",
+                      "action": r.action,
                       "object_type": r.object_type, "object_id": r.object_id,
                       "detail": r.detail, "result": r.result,
-                      "created_at": r.created_at.isoformat()} for r in rows]
+                      "created_at": r.created_at.isoformat()} for r, uname in rows]
             return {"items": items, "total": total, "page": page, "page_size": page_size}
         rows = q.limit(limit).all()
-        return [{"id": r.id, "user_id": r.user_id, "action": r.action,
+        return [{"id": r.id, "user_id": r.user_id, "username": uname or "—",
+                 "action": r.action,
                  "object_type": r.object_type, "object_id": r.object_id,
                  "detail": r.detail, "result": r.result,
-                 "created_at": r.created_at.isoformat()} for r in rows]
+                 "created_at": r.created_at.isoformat()} for r, uname in rows]
 
 
 @router.get("/usage")
@@ -955,10 +995,11 @@ def usage(payload: dict = Depends(_auth_header)):
 
 @router.get("/settings")
 def get_settings(payload: dict = Depends(_auth_header)):
-    return {"vision_base_url": settings.vision_base_url,
+    # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
+    return {"vision_configured": bool(settings.vision_base_url),
             "vision_model": settings.vision_model,
             "vision_api_key_set": bool(settings.vision_api_key),
-            "llm_base_url": settings.llm_base_url,
+            "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
@@ -971,10 +1012,11 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
     # M11：配置持久化——写 DB（upsert）并同步内存，重启后仍生效；
     # 仅处理白名单键（vision/llm/text/资质归集模式），其余 body 字段忽略
     save_settings(body)
-    return {"vision_base_url": settings.vision_base_url,
+    # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
+    return {"vision_configured": bool(settings.vision_base_url),
             "vision_model": settings.vision_model,
             "vision_api_key_set": bool(settings.vision_api_key),
-            "llm_base_url": settings.llm_base_url,
+            "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
@@ -1117,15 +1159,14 @@ def _qual_dept_or_403(session, payload: dict) -> Department:
 def list_qualifications_admin(page: int = 1, page_size: int = 10,
                               category: str | None = None, domain: str | None = None,
                               dept: str | None = None, keyword: str | None = None,
-                              expired_only: bool = False,
                               payload: dict = Depends(_auth_header)):
-    """资质列表（分页 + 类别/领域/来源部门/关键词/仅过期筛选）。"""
+    """资质列表（分页 + 类别/领域/来源部门/关键词筛选）。"""
     from datetime import date
 
     from docspace.models import Qualification
 
     if page < 1:
-        raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
+        raise HTTPException(status_code=400, detail="page 必须 >= 1")
     page_size = max(1, min(page_size, 200))
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
@@ -1139,9 +1180,6 @@ def list_qualifications_admin(page: int = 1, page_size: int = 10,
             q = q.filter(Qualification.domain == domain)
         if keyword:
             q = q.filter(Qualification.name.like(f"%{keyword}%"))
-        if expired_only:
-            q = q.filter(Qualification.valid_until.is_not(None),
-                         Qualification.valid_until < date.today())
         total = q.count()
         q = q.order_by(Qualification.id.desc())
         q = q.offset((page - 1) * page_size).limit(page_size)
@@ -1166,6 +1204,8 @@ def list_qualifications_admin(page: int = 1, page_size: int = 10,
         items = [{
             "id": r.id, "name": r.name, "category": r.category, "domain": r.domain,
             "org": r.org, "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+            "description": r.description, "details": r.details,
+            "edited_fields": r.edited_fields,
             "source_type": r.source_type,
             "source": ("手动上传" if r.source_type == "manual"
                        else f"{doc_info.get(r.document_id, {}).get('dept', '?')}/"
@@ -1196,6 +1236,8 @@ async def create_qualification(file: UploadFile = File(...),
                                name: str = Form(""), category: str = Form(""),
                                domain: str = Form(""), org: str = Form(""),
                                valid_until: str = Form(""),
+                               description: str = Form(""),
+                               details: str = Form(""),
                                payload: dict = Depends(_auth_header)):
     """手动上传资质：资质库部门下建图片文档（走上传管线）+ manual 资质记录。"""
     from docspace.qualifications import ensure_qualification_department
@@ -1226,10 +1268,61 @@ async def create_qualification(file: UploadFile = File(...),
             tenant_id=tenant_id, department_id=dept.id, source_type="manual",
             document_id=doc.id, page=1, seq=1, asset_index=1,
             name=name.strip(), category=category,
-            domain=domain.strip() or None, org=org.strip() or None, valid_until=vd)
+            domain=domain.strip() or None, org=org.strip() or None, valid_until=vd,
+            description=description.strip() or None, details=details.strip() or None)
         session.add(q)
         session.commit()
         return {"id": q.id, "name": q.name, "category": q.category}
+
+
+@router.put("/qualifications/{qid}")
+def update_qualification(qid: int, body: dict, payload: dict = Depends(_auth_header)):
+    """编辑资质字段（名称/类别/领域/机构/有效期/描述/详情）。
+    被编辑过的字段写入 edited_fields 标记，重跑归集时不覆盖（人工编辑优先 M13）。"""
+    import json
+
+    from docspace.models import Qualification
+    from docspace.qualifications import _parse_field_set, refresh_wiki_category_pages
+
+    tenant_id = _tenant_or_403(payload)
+    EDITABLE = {"name", "category", "domain", "org", "valid_until", "description", "details"}
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+        q = (session.query(Qualification)
+             .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+        if q is None:
+            raise HTTPException(status_code=404, detail="资质不存在")
+        changed = set()
+        for f in EDITABLE:
+            if f not in body:
+                continue
+            v = body[f]
+            if f == "category" and v not in ("营业执照", "许可证", "认证证书", "其他"):
+                raise HTTPException(status_code=400, detail="类别无效")
+            if f == "valid_until":
+                if v:
+                    from datetime import date
+                    try:
+                        v = date.fromisoformat(str(v)[:10])
+                    except ValueError:
+                        raise HTTPException(status_code=400, detail="有效期格式应为 YYYY-MM-DD")
+                else:
+                    v = None
+            if f == "name" and not (v or "").strip():
+                raise HTTPException(status_code=400, detail="名称不能为空")
+            v = (v or "").strip() if isinstance(v, str) else v
+            if getattr(q, f) != v:
+                setattr(q, f, v)
+                changed.add(f)
+        if changed:
+            edited = _parse_field_set(q)
+            edited.update(changed)
+            q.edited_fields = json.dumps(sorted(edited), ensure_ascii=False)
+            session.commit()
+            refresh_wiki_category_pages(session, tenant_id)
+            session.commit()
+            _logger.info("[qual] 资质 %s 字段被人工编辑: %s", qid, sorted(changed))
+        return {"ok": True, "changed": sorted(changed)}
 
 
 @router.delete("/qualifications/{qid}")
@@ -1312,6 +1405,52 @@ def recollect_status(payload: dict = Depends(_auth_header)):
     from docspace.qualifications import get_collect_status
 
     return get_collect_status(tenant_id)
+
+
+@router.get("/qualifications/docs-tree")
+def list_docs_tree(payload: dict = Depends(_auth_header)):
+    """M17: 获取可见部门+文档树（供前端树形多选归集）。
+    返回 [{id, name, children: [{id, name, path}]}]，排除资质库部门。"""
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        visible = _visible_dept_ids(session, payload)
+        q = session.query(Department).filter(Department.tenant_id == tenant_id)
+        if visible is not None:
+            q = q.filter(Department.id.in_(visible))
+        depts = [d for d in q.order_by(Department.id).all() if not d.is_qualification]
+        tree = []
+        for d in depts:
+            docs = (session.query(Document)
+                    .filter(Document.department_id == d.id,
+                            Document.status == "ready")
+                    .order_by(Document.id).all())
+            tree.append({
+                "id": d.id, "name": d.name,
+                "children": [{"id": doc.id, "name": doc.path} for doc in docs]
+            })
+        return tree
+
+
+@router.post("/qualifications/recollect-docs")
+def recollect_selected_docs(body: dict, payload: dict = Depends(_auth_header)):
+    """M17: 多选文档归集——对指定文档列表异步执行资质归集。
+    body: {"doc_ids": [1, 2, 3]}"""
+    tenant_id = _tenant_or_403(payload)
+    doc_ids = body.get("doc_ids", [])
+    if not doc_ids:
+        raise HTTPException(status_code=400, detail="doc_ids 不能为空")
+    with session_scope() as session:
+        _qual_dept_or_403(session, payload)
+    from docspace.qualifications import recollect_docs_async
+    from docspace.vision import check_llm
+
+    llm = check_llm()
+    if not llm["ok"]:
+        raise HTTPException(status_code=400, detail=f"LLM 不可用，无法归集：{llm['error']}")
+    total = recollect_docs_async(tenant_id, doc_ids)
+    if total < 0:
+        raise HTTPException(status_code=409, detail="已有归集任务在运行中，请等待完成")
+    return {"ok": True, "total": total, "message": f"已开始归集，共 {total} 个文档"}
 
 
 @router.post("/qualifications/recollect/stop")

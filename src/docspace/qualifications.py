@@ -2,6 +2,8 @@
 
 依赖方向：qualifications → vision/services/models（单向）；services 不依赖本模块。
 """
+from __future__ import annotations
+
 from docspace.models import Department, Document, DocumentAsset
 
 import logging
@@ -106,11 +108,17 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
         else:
             if not vlm_fallback:
                 _logger.debug("[judge_page] doc=%s page=%s: vlm_fallback=False，不走VLM兜底", doc.id, page)
-        # bind asset_index
-        ai = assets[0][0] if assets else None
+        # bind asset_index: VLM 兜底验证过的条目保留 asset_index，
+        # 页级 LLM 结果未经图片验证，不绑图（asset_index=None），
+        # 避免把无关图错绑为资质图片（方案1）
+        if vlm_fallback and img is not None and entries:
+            ai = assets[0][0] if assets else None
+        else:
+            ai = None
         for e in entries:
             e["_asset_index"] = ai
-        _logger.info("[judge_page] doc=%s page=%s: 单图分支完成，返回%d条", doc.id, page, len(entries))
+        _logger.info("[judge_page] doc=%s page=%s: 单图分支完成，返回%d条 (asset_index=%s)",
+                     doc.id, page, len(entries), ai)
         return entries
 
     # --- Multiple assets: per-image recheck ---
@@ -226,10 +234,10 @@ def parse_image_qualification(image_bytes: bytes, mime: str) -> dict:
     e = entries[0]
     return {"name": e.get("name", ""), "category": e.get("category", ""),
             "domain": e.get("domain", ""), "org": e.get("org", ""),
-            "valid_until": e.get("valid_until", "")}
+            "valid_until": e.get("valid_until", ""),
+            "description": e.get("description", ""), "details": e.get("details", "")}
 
 
-import queue
 import threading
 
 from sqlalchemy.orm import Session
@@ -281,17 +289,38 @@ def _doc_pages_text(session: Session, doc: Document) -> list[tuple[int, str]]:
     return out
 
 
-def sync_qualifications(session: Session, doc: Document) -> dict:
-    """单文档资质归集同步：逐页判断 → 以 (page, seq) 为键同步 qualifications。
+def _parse_field_set(r) -> set[str]:
+    """解析 edited_fields JSON 数组为字段名集合（容错：解析失败返回空集）。"""
+    if not getattr(r, "edited_fields", None):
+        return set()
+    import json
+    try:
+        v = json.loads(r.edited_fields)
+        return {str(x) for x in v} if isinstance(v, list) else set()
+    except Exception:
+        return set()
 
-    规则：同键 active 记录更新机器字段；同键 deleted 记录不复活（collect 类型，
-    人工删除尊重）；未命中键的 active collect 记录置 deleted；manual 记录不触碰。
-    资质库部门文档（手动上传资质）跳过（避免二次归集冲突）。"""
+
+def sync_qualifications(session: Session, doc: Document,
+                        on_page_done: Callable | None = None,
+                        should_stop: Callable[[], bool] | None = None) -> dict:
+    """单文档资质归集同步：逐页判断 → 以 (name, category) 为业务键同步 qualifications。
+
+    M16 修复：同步键从 (page, seq) 改为 (name, category)。LLM 每次归集返回的
+    页码/条目数不稳定，旧键导致已归集资质被误标 deleted。改用业务键后，同名同
+    类别的资质视为同一条，page/seq 降级为展示字段（归集时更新但不参与去重）。
+
+    规则：同业务键 active 记录更新机器字段（含 page/seq）；同业务键 deleted 记录
+    不复活（collect 类型，人工删除尊重）。M17: 归集只新增/更新，不删除（不
+    再置 deleted）。manual 记录不触碰。人工编辑优先（M13）：edited_fields 中的
+    字段在归集时跳过，不覆盖人工数据。资质库部门文档跳过（避免二次归集冲突）。
+
+    M17: should_stop 回调用于页级停止检查，返回 True 时中断循环。"""
     if doc.department_id is not None:
         dept = session.query(Department).filter(Department.id == doc.department_id).first()
         if dept is not None and dept.is_qualification:
             _logger.debug("[sync] doc=%s: 跳过资质库部门文档", doc.id)
-            return {"added": 0, "updated": 0, "deactivated": 0}
+            return {"added": 0, "updated": 0}
     _logger.info("[sync] doc=%s (%s): 开始归集", doc.id, doc.path)
     qual_dept = ensure_qualification_department(session, doc.tenant_id)
     pages = _doc_pages_text(session, doc)
@@ -299,39 +328,65 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
     _assets = (session.query(DocumentAsset)
                   .filter(DocumentAsset.document_id == doc.id).all())
     asset_page = {}
+    asset_count_per_page: dict[int, int] = {}
     for _a in _assets:
         _cur = asset_page.get(_a.page)
         if _cur is None or _a.size_bytes > _cur[1]:
             asset_page[_a.page] = (_a.index, _a.size_bytes)
+        asset_count_per_page[_a.page] = asset_count_per_page.get(_a.page, 0) + 1
     asset_page = {p: idx for p, (idx, _) in asset_page.items()}
     new_entries: list[tuple[int, int, dict]] = []
     for page, text in pages:
+        if should_stop and should_stop():
+            _logger.info("[sync] doc=%s: stop signal received, breaking", doc.id)
+            break
         page_entries = judge_page(session, doc, page, text)
+        if on_page_done:
+            on_page_done(page, 1)
         for i, e in enumerate(page_entries):
             new_entries.append((page, i, e))
     _logger.info("[sync] doc=%s: 判断完成，共 %d 条候选资质条目", doc.id, len(new_entries))
     records = (session.query(Qualification)
                .filter(Qualification.document_id == doc.id).all())
-    by_key = {(r.page, r.seq): r for r in records}
-    added = updated = deactivated = 0
-    new_keys = set()
+    # M16: 业务键 (name, category) 替代 (page, seq)
+    by_key = {(r.name.strip(), r.category): r for r in records}
+    # M16: page/seq 兜底索引（人工编辑 name 后业务键不匹配时用 page+seq 回找）
+    by_ps = {(r.page, r.seq): r for r in records if r.page is not None}
+    added = updated = 0
+    matched_ids = set()  # M16: 用记录 ID 判断是否被本轮命中，替代 new_keys
     for page, seq, e in new_entries:
-        key = (page, seq)
-        new_keys.add(key)
         name = (e.get("name") or "").strip() or "资质"
         category = e.get("category") or "其他"
         if category not in QUAL_CATEGORIES:
             category = "其他"
+        key = (name, category)
         domain = (e.get("domain") or "").strip() or None
         org = (e.get("org") or "").strip() or None
         valid = _parse_date(e.get("valid_until"))
+        description = (e.get("description") or "").strip() or None
+        details = (e.get("details") or "").strip() or None
         asset_idx = e.get("_asset_index") or asset_page.get(page)
-        if key in by_key:
-            r = by_key[key]
+        r = by_key.get(key)
+        # M16: 业务键不命中时用 page/seq 兜底（人工编辑 name 场景）
+        if r is None:
+            r = by_ps.get((page, seq))
+        if r is not None:
+            matched_ids.add(r.id)
             if r.status == "deleted":
                 continue  # 人工删除不复活（collect 类型）
-            r.name, r.category, r.domain, r.org, r.valid_until = \
-                name, category, domain, org, valid
+            # 机器提取字段集合（M13 人工编辑优先：跳过 edited_fields 中的字段）
+            collect_fields = {
+                "name": name, "category": category, "domain": domain,
+                "org": org, "valid_until": valid, "description": description,
+                "details": details,
+            }
+            edited = _parse_field_set(r)
+            for f, v in collect_fields.items():
+                if f not in edited:
+                    setattr(r, f, v)
+            # M16: page/seq 降级为展示字段，归集时更新
+            r.page = page
+            r.seq = seq
             r.asset_index = asset_idx
             r.status = "active"
             updated += 1
@@ -340,15 +395,12 @@ def sync_qualifications(session: Session, doc: Document) -> dict:
                 tenant_id=doc.tenant_id, department_id=qual_dept.id,
                 source_type="collect", document_id=doc.id, page=page, seq=seq,
                 asset_index=asset_idx, name=name, category=category,
-                domain=domain, org=org, valid_until=valid))
+                domain=domain, org=org, valid_until=valid, description=description,
+                details=details))
             added += 1
-    for key, r in by_key.items():
-        if r.source_type == "collect" and r.status == "active" and key not in new_keys:
-            r.status = "deleted"
-            deactivated += 1
-    _logger.info("[sync] doc=%s: 归集完成 → 新增%d 更新%d 停用%d",
-                 doc.id, added, updated, deactivated)
-    return {"added": added, "updated": updated, "deactivated": deactivated}
+    # M17: 归集只新增不删除——不再置 deleted
+    _logger.info("[sync] doc=%s: 归集完成 → 新增%d 更新%d", doc.id, added, updated)
+    return {"added": added, "updated": updated}
 
 
 def _parse_date(value) -> None | object:
@@ -357,25 +409,44 @@ def _parse_date(value) -> None | object:
     if not value:
         return None
     try:
-        return date.fromisoformat(str(value)[:10])
+        d = date.fromisoformat(str(value)[:10])
     except (ValueError, TypeError):
         return None
+    # 过滤明显异常日期（早于 2000 年或距今超 30 年）
+    from docspace.config import settings as _cfg
+    today = date.today()
+    if d.year < 2000 or d.year > today.year + 10:
+        _logger.warning("[日期] 过滤异常 valid_until=%s（年份不在 2000-%d 范围）", d, today.year + 10)
+        return None
+    return d
 
 
-# ---- 后台自动归集队列（上传不阻塞：入队，worker 线程异步归集） ----
-_qual_queue: queue.Queue = queue.Queue()
+# ---- M15: DB-persisted auto-collect queue (replaces in-memory queue.Queue) ----
+
+import json as _json
+import time as _time
 
 
 def enqueue_qualification_collect(document_id: int) -> None:
-    _qual_queue.put(document_id)
+    """M15: DB-persisted enqueue (multi-worker safe)."""
+    from docspace.models import CollectTask
+    with session_scope() as session:
+        doc = session.query(Document).filter(Document.id == document_id).first()
+        if doc is None:
+            return
+        session.add(CollectTask(
+            tenant_id=doc.tenant_id, document_id=document_id,
+            task_type="auto", status="pending"))
+        session.commit()
 
 
 def _process_qual_queue_item(document_id: int) -> None:
+    """Process single doc auto-collect (worker thread or test sync call)."""
     with session_scope() as session:
         doc = session.query(Document).filter(Document.id == document_id).first()
         if doc is None or doc.status != "ready":
-            _logger.debug("[queue] doc=%s: 跳过（不存在或状态非ready, status=%s）",
-                          document_id, doc.status if doc else "不存在")
+            _logger.debug("[queue] doc=%s: skip (not found or not ready, status=%s)",
+                          document_id, doc.status if doc else "not found")
             return
         sync_qualifications(session, doc)
         session.commit()
@@ -384,12 +455,40 @@ def _process_qual_queue_item(document_id: int) -> None:
 
 
 def _qual_worker_loop() -> None:
+    """M15: poll DB for pending auto tasks (replaces queue.Queue.get())."""
+    from docspace.models import CollectTask
     while True:
-        doc_id = _qual_queue.get()
         try:
-            _process_qual_queue_item(doc_id)
+            with session_scope() as session:
+                task = (session.query(CollectTask)
+                        .filter(CollectTask.task_type == "auto",
+                                CollectTask.status == "pending")
+                        .order_by(CollectTask.id).first())
+                if task is None:
+                    session.rollback()
+                    _time.sleep(1)
+                    continue
+                task.status = "running"
+                session.commit()
+                doc_id = task.document_id
+                task_id = task.id
+            try:
+                _process_qual_queue_item(doc_id)
+                with session_scope() as session:
+                    t = session.get(CollectTask, task_id)
+                    if t:
+                        t.status = "done"
+                    session.commit()
+            except Exception:
+                _logger.exception("auto collect failed doc=%s", doc_id)
+                with session_scope() as session:
+                    t = session.get(CollectTask, task_id)
+                    if t:
+                        t.status = "failed"
+                    session.commit()
         except Exception:
-            _logger.exception("资质自动归集失败 doc=%s", doc_id)
+            _logger.exception("[worker] qual worker loop error")
+            _time.sleep(1)
 
 
 def start_qual_worker() -> threading.Thread:
@@ -401,7 +500,10 @@ def start_qual_worker() -> threading.Thread:
 
 def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
     """按类别重生成 `_wiki/资质库/{category}.md` 索引页（资质库部门下文档，
-    正常部门权限；markdown 表格 + 图片位置标注，不塞会过期的签名 URL）。"""
+    正常部门权限；markdown 表格 + 图片位置标注，不塞会过期的签名 URL）。
+    类别只增不减：已创建的类别页保留（active 资质清空后留空表说明）；
+    已删除资质不出现；页面不显示有效期列——时效信息由 MCP
+    list_qualifications 返回（含 valid_until）。"""
     from docspace.services import _write_view
 
     qual_dept = ensure_qualification_department(session, tenant_id)
@@ -414,22 +516,36 @@ def refresh_wiki_category_pages(session: Session, tenant_id: int) -> None:
         by_cat.setdefault(r.category, []).append(r)
     dept_name = {d.id: d.name for d in session.query(Department)
                  .filter(Department.tenant_id == tenant_id).all()}
-    for cat, quals in by_cat.items():
-        lines = [f"# {cat}", "", "| 名称 | 机构 | 有效期 | 来源 | 图片 |",
-                 "|---|---|---|---|---|"]
-        for r in sorted(quals, key=lambda x: x.id):
-            src = "手动上传" if r.source_type == "manual" else None
-            img = "—"
-            if r.source_type == "collect":
-                doc = session.query(Document).filter(Document.id == r.document_id).first()
-                src = f"{dept_name.get(doc.department_id, '?')}/{doc.path}" if doc else "?"
-                if r.asset_index:
-                    img = f"{src} 内嵌图 #{r.asset_index}"
-            else:
-                img = "手动上传图片"
-            lines.append(f"| {r.name} | {r.org or '—'} | "
-                         f"{r.valid_until.isoformat() if r.valid_until else '—'} | "
-                         f"{src} | {img} |")
+    # 类别只增不减：已存在的类别索引页保留（含 active 资质清空后的空类别）；
+    # 仅渲染 active 资质（已删除的不出现）；页面不显示有效期列（时效信息
+    # 由 MCP list_qualifications 返回 valid_until，供 agent 检索）。
+    existing_cats = set()
+    for wdoc in session.query(Document).filter(
+            Document.department_id == qual_dept.id,
+            Document.path.like("_wiki/资质库/%.md")).all():
+        existing_cats.add(wdoc.path.rsplit("/", 1)[-1][:-3])
+    for cat in sorted(set(by_cat) | existing_cats):
+        quals = by_cat.get(cat, [])
+        lines = [f"# {cat}", ""]
+        if quals:
+            lines += ["| 名称 | 机构 | 描述 | 来源 | 图片 |",
+                      "|---|---|---|---|---|"]
+            for r in sorted(quals, key=lambda x: x.id):
+                src = "手动上传" if r.source_type == "manual" else None
+                img = "—"
+                if r.source_type == "collect":
+                    doc = session.query(Document).filter(
+                        Document.id == r.document_id).first()
+                    src = f"{dept_name.get(doc.department_id, '?')}/{doc.path}" if doc else "?"
+                    if r.asset_index:
+                        img = f"{src} 内嵌图 #{r.asset_index}"
+                else:
+                    img = "手动上传图片"
+                lines.append(f"| {r.name} | {r.org or '—'} | "
+                             f"{r.description or '—'} | "
+                             f"{src} | {img} |")
+        else:
+            lines.append("> 该类别当前无有效资质")
         content = "\n".join(lines) + "\n"
         path = f"_wiki/资质库/{cat}.md"
         doc = (session.query(Document).filter(
@@ -501,6 +617,8 @@ def list_qualifications(session: Session, user, category: str | None = None,
             "name": r.name, "category": r.category, "domain": r.domain,
             "org": r.org, "valid_until": (r.valid_until.isoformat()
                                           if r.valid_until else None),
+            "description": r.description,
+            "details": r.details,
             "document": src, "asset_index": r.asset_index,
             "source_type": r.source_type, "source": src,
             "images": [image] if image else [],
@@ -534,42 +652,56 @@ def refresh_qualifications(session: Session, user, department: str | None = None
 
 # ---- Async recollect with progress tracking ----
 
-import threading as _threading
-
-_collect_progress: dict[int, dict] = {}
-_collect_lock = _threading.Lock()
+# ---- M15: Async recollect with DB-persisted progress tracking ----
 
 
 def get_collect_status(tenant_id: int) -> dict:
-    with _collect_lock:
-        p = _collect_progress.get(tenant_id)
-        if p is None:
-            return {"running": False, "total": 0, "done": 0, "current": ""}
-        return dict(p)
+    """Query latest recollect task progress (DB-persisted, multi-worker visible)."""
+    from docspace.models import CollectTask
+    with session_scope() as session:
+        task = (session.query(CollectTask)
+                .filter(CollectTask.tenant_id == tenant_id,
+                        CollectTask.task_type == "recollect")
+                .order_by(CollectTask.id.desc()).first())
+        if task is None:
+            return {"running": False, "total": 0, "done": 0, "current": "",
+                    "total_images": 0, "done_images": 0}
+        return {
+            "running": task.status == "running",
+            "total": task.total, "done": task.done,
+            "current": task.current or "",
+            "total_images": task.total_images, "done_images": task.done_images,
+        }
 
 
 def stop_recollect(tenant_id: int) -> bool:
-    """Request the recollect worker to stop after current document.
-    Returns True if a running task was found and stop was requested."""
-    with _collect_lock:
-        p = _collect_progress.get(tenant_id)
-        if p and p.get("running"):
-            p["_stop"] = True
+    """Request stop for running recollect task (DB stop flag, multi-worker safe)."""
+    from docspace.models import CollectTask
+    with session_scope() as session:
+        task = (session.query(CollectTask)
+                .filter(CollectTask.tenant_id == tenant_id,
+                        CollectTask.task_type == "recollect",
+                        CollectTask.status == "running").first())
+        if task:
+            task.stop = True
+            session.commit()
             return True
         return False
 
 
 def recollect_async(tenant_id: int, visible: set[int] | None,
                     dept_name: str | None, path: str | None) -> int:
-    """Launch async recollect. Returns total doc count, or -1 if already running."""
-    with _collect_lock:
-        if tenant_id in _collect_progress and _collect_progress[tenant_id].get("running"):
-            return -1
-
-    from docspace.db import session_scope
-    from docspace.models import Department as _Dept
-
+    """Start async recollect. Returns doc count, or -1 if already running.
+    M15: DB CollectTask for multi-worker safety."""
+    from docspace.models import CollectTask, Department as _Dept
     with session_scope() as session:
+        existing = (session.query(CollectTask)
+                    .filter(CollectTask.tenant_id == tenant_id,
+                            CollectTask.task_type == "recollect",
+                            CollectTask.status == "running").first())
+        if existing:
+            session.rollback()
+            return -1
         q = session.query(Document).filter(
             Document.tenant_id == tenant_id,
             Document.status == "ready")
@@ -583,59 +715,129 @@ def recollect_async(tenant_id: int, visible: set[int] | None,
             q = q.filter(Document.path == path)
         docs = q.all()
         doc_ids = [d.id for d in docs]
-
-    with _collect_lock:
-        _collect_progress[tenant_id] = {
-            "running": True, "total": len(doc_ids), "done": 0,
-            "current": ""
-        }
-
-    t = _threading.Thread(target=_recollect_worker, args=(tenant_id, doc_ids), daemon=True)
+        total_pages = (session.query(ReadableView)
+                       .filter(ReadableView.document_id.in_(doc_ids or [0])).count()
+                       if doc_ids else 0)
+        task = CollectTask(
+            tenant_id=tenant_id, task_type="recollect", status="running",
+            doc_ids=_json.dumps(doc_ids), total=len(doc_ids), done=0,
+            total_images=total_pages)
+        session.add(task)
+        session.flush()
+        task_id = task.id
+        session.commit()
+    t = threading.Thread(target=_recollect_worker,
+                         args=(task_id, tenant_id, doc_ids), daemon=True)
     t.start()
     return len(doc_ids)
 
 
-def _recollect_worker(tenant_id: int, doc_ids: list[int]):
-    from docspace.db import session_scope
+def recollect_docs_async(tenant_id: int, doc_ids: list[int]) -> int:
+    """M17: 多选文档异步归集。返回文档数，已有任务运行中返回 -1。"""
+    from docspace.models import CollectTask
+    with session_scope() as session:
+        existing = (session.query(CollectTask)
+                    .filter(CollectTask.tenant_id == tenant_id,
+                            CollectTask.task_type == "recollect",
+                            CollectTask.status == "running").first())
+        if existing:
+            session.rollback()
+            return -1
+        # 页级进度：total_images 语义为总页数（按 ReadableView 页记录统计）
+        total_images = (session.query(ReadableView)
+                        .filter(ReadableView.document_id.in_(doc_ids or [0])).count()
+                        if doc_ids else 0)
+        task = CollectTask(
+            tenant_id=tenant_id, task_type="recollect", status="running",
+            doc_ids=_json.dumps(doc_ids), total=len(doc_ids), done=0,
+            total_images=total_images)
+        session.add(task)
+        session.flush()
+        task_id = task.id
+        session.commit()
+    t = threading.Thread(target=_recollect_worker,
+                         args=(task_id, tenant_id, doc_ids), daemon=True)
+    t.start()
+    return len(doc_ids)
 
-    _logger.info("[recollect] tenant=%s: 开始重跑归集，共 %d 个文档", tenant_id, len(doc_ids))
+
+def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
+    """Recollect worker: per-doc sync, DB progress update + stop signal check.
+
+    M17: progress refined to page level -- on_page_done callback accumulates
+    processed page count, flushed to DB every 3s to reduce write frequency.
+    """
+    from docspace.models import CollectTask
+    _logger.info("[recollect] tenant=%s: start, %d docs", tenant_id, len(doc_ids))
+    done_pages_accum = 0
+    last_flush_time = _time.time()
+    current_doc_name = ""
+
+    def should_stop():
+        with session_scope() as s:
+            t = s.get(CollectTask, task_id)
+            return bool(t and t.stop)
+
+    def on_page_done(page: int, asset_count: int):
+        nonlocal done_pages_accum, last_flush_time
+        done_pages_accum += 1  # 页级进度：每处理一页 +1
+        now = _time.time()
+        if now - last_flush_time >= 3:
+            with session_scope() as s:
+                t = s.get(CollectTask, task_id)
+                if t:
+                    t.done_images = done_pages_accum
+                    t.current = f"{current_doc_name} p.{page}"
+                    s.commit()
+            last_flush_time = now
+
     for i, did in enumerate(doc_ids):
-        with _collect_lock:
-            if _collect_progress.get(tenant_id, {}).get("_stop"):
-                _logger.info("[recollect] tenant=%s: 收到停止信号，中断处理", tenant_id)
-                break
-            _collect_progress[tenant_id]["current"] = f"doc_id={did}"
+        with session_scope() as session:
+            task = session.get(CollectTask, task_id)
+            if task and task.stop:
+                _logger.info("[recollect] tenant=%s: stop signal received", tenant_id)
+                task.status = "stopped"
+                session.commit()
+                return
         try:
             with session_scope() as session:
                 doc = session.query(Document).filter(Document.id == did).first()
                 if doc is not None:
-                    _logger.info("[recollect] 进度 %d/%d: doc=%s (%s)", i + 1, len(doc_ids), did, doc.path)
-                    sync_qualifications(session, doc)
+                    current_doc_name = doc.path
+                    _logger.info("[recollect] progress %d/%d: doc=%s (%s)",
+                                 i + 1, len(doc_ids), did, doc.path)
+                    # update current to doc name for better UX
+                    with session_scope() as s2:
+                        t2 = s2.get(CollectTask, task_id)
+                        if t2:
+                            t2.current = doc.path
+                            s2.commit()
+                    sync_qualifications(session, doc, on_page_done=on_page_done,
+                                         should_stop=should_stop)
                     session.commit()
                 else:
-                    _logger.debug("[recollect] doc=%s: 文档不存在，跳过", did)
+                    _logger.debug("[recollect] doc=%s: not found, skip", did)
         except Exception as e:
-            _logger.error("[recollect] doc_id=%s 归集失败: %s", did, e, exc_info=True)
+            _logger.error("[recollect] doc_id=%s failed: %s", did, e, exc_info=True)
         finally:
-            with _collect_lock:
-                p = _collect_progress.get(tenant_id)
-                if p:
-                    p["done"] = i + 1
-                    p["current"] = ""
-
-    # Refresh wiki after all docs processed
+            with session_scope() as session:
+                task = session.get(CollectTask, task_id)
+                if task:
+                    task.done = i + 1
+                    task.done_images = done_pages_accum
+                    task.current = ""
+                    session.commit()
     try:
         with session_scope() as session:
             refresh_wiki_category_pages(session, tenant_id)
             session.commit()
-            _logger.info("[recollect] tenant=%s: wiki索引页刷新完成", tenant_id)
+            _logger.info("[recollect] tenant=%s: wiki refresh done", tenant_id)
     except Exception as e:
-        _logger.error("[recollect] wiki刷新失败: %s", e, exc_info=True)
-
-    with _collect_lock:
-        p = _collect_progress.get(tenant_id)
-        if p:
-            p["running"] = False
-            p["current"] = ""
-            p.pop("_stop", None)
-    _logger.info("[recollect] tenant=%s: 重跑归集完成", tenant_id)
+        _logger.error("[recollect] wiki refresh failed: %s", e, exc_info=True)
+    with session_scope() as session:
+        task = session.get(CollectTask, task_id)
+        if task:
+            task.status = "done"
+            task.current = ""
+            session.commit()
+    _logger.info("[recollect] tenant=%s: done", tenant_id)

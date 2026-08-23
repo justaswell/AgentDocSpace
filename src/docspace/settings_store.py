@@ -7,6 +7,8 @@
 仅持久化后台可改的配置键（vision/llm/text/资质归集模式），其余配置仍走环境变量。
 """
 import logging
+import threading
+import time
 
 from docspace.config import settings
 from docspace.db import session_scope
@@ -97,3 +99,21 @@ def _coerce(value, typ: type):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
     return typ(value)
+
+def start_settings_reloader(interval: int = 30) -> threading.Thread:
+    """M15: 周期从 DB 重载配置（多 worker 配置同步）。
+
+    后台线程每隔 interval 秒调用 load_settings_from_db()，使管理后台保存的
+    配置变更在所有 worker 上生效（不需重启）。daemon 线程，随进程退出。
+    """
+    def _loop():
+        while True:
+            try:
+                time.sleep(interval)
+                load_settings_from_db()
+            except Exception:
+                _logger.warning("[settings] periodic reload failed", exc_info=True)
+
+    t = threading.Thread(target=_loop, name="settings-reloader", daemon=True)
+    t.start()
+    return t

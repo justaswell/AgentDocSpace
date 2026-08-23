@@ -29,7 +29,8 @@ def seed_demo(session: Session) -> dict:
             session.add(UserDepartment(user_id=user.id, department_id=d.id))
         return key
 
-    admin_key = mk_user("admin", "admin", [legal, tech, shared], password="admin123")
+    # D8：超管恒为全部门，不绑定 UserDepartment
+    admin_key = mk_user("admin", "admin", [], password="admin123")
     legal_key = mk_user("legal1", "user", [legal, shared], password="legal123")
     tech_key = mk_user("tech1", "user", [tech, shared], password="tech123")
     vendor_key = mk_user("vendor_ops", "vendor", [], tenant_id=None, password="vendor123")

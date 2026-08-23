@@ -165,11 +165,12 @@ class AppSetting(Base):
 
 class Qualification(Base):
     """资质库记录：机器归集（source_type=collect）与手动上传（manual）统一挂资质库部门。
-    (document_id, page, seq) 唯一：collect 记录 page=源文档页、seq=该页输出下标；
-    manual 记录 document_id=资质库下图片文档、page=1、seq=1。
+    M16: 唯一约束从 (document_id, page, seq) 改为 (document_id, name, category)，
+    因为 LLM 归集返回的 page/seq 不稳定，旧约束导致同名资质被反复新建+停用。
+    page/seq 降级为展示字段（记录最近一次归集的位置），不再参与唯一性判断。
     status: active | deleted（软删，重跑时 deleted 不复活）。"""
     __tablename__ = "qualifications"
-    __table_args__ = (UniqueConstraint("document_id", "page", "seq"),)
+    __table_args__ = (UniqueConstraint("document_id", "name", "category"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
     department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"))
@@ -183,6 +184,40 @@ class Qualification(Base):
     domain: Mapped[str | None] = mapped_column(String(128), nullable=True)
     org: Mapped[str | None] = mapped_column(String(128), nullable=True)
     valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    description: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # M14 资质关键信息完整留存：markdown 格式（软著：软件名称/版本号；执照：经营范围/
+    # 经营场所/注册号/统一社会信用代码等），供详情展示与 LLM 检索，不可丢弃
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # M13 人工编辑标记：JSON 数组字符串，记录被用户编辑过的字段名
+    # （name/category/domain/org/valid_until/description），重跑归集时跳过这些字段
+    edited_fields: Mapped[str | None] = mapped_column(String(256), nullable=True)
     status: Mapped[str] = mapped_column(String(10), default="active")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class CollectTask(Base):
+    """资质归集任务（M15）：持久化归集队列 + 进度跟踪，替代进程内 _qual_queue + _collect_progress。
+
+    两种用途：
+    - auto: 文档上传后自动归集（enqueue 定位 status=pending）
+    - recollect: 手动/MCP refresh 全量重跑（同一租户同时只允许一个 running）
+    status: pending → running → done / failed / stopped
+    """
+    __tablename__ = "collect_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"), nullable=True)
+    # auto=上传后自动归集单文档；recollect=全量重跑（document_id=NULL，doc_ids 存 JSON）
+    task_type: Mapped[str] = mapped_column(String(16), default="auto")
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    # recollect 类型：JSON 数组，记录所有待处理 doc_id（auto 类型用 document_id 字段）
+    doc_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    current: Mapped[str] = mapped_column(String(256), default="")
+    total_images: Mapped[int] = mapped_column(Integer, default=0)
+    done_images: Mapped[int] = mapped_column(Integer, default=0)
+    stop: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

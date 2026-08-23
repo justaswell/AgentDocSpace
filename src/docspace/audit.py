@@ -1,6 +1,7 @@
-"""审计与用量采集（M4）：MCP 调用留痕 + 出入字节统计 + 最近动态。"""
+"""审计与用量采集（M4→M15）：MCP 调用留痕 + 出入字节统计 + 最近动态 + 后台定时 flush。"""
 import json
 import logging
+import threading
 import time
 
 from docspace.models import AuditLog, UsageSample
@@ -9,6 +10,9 @@ _logger = logging.getLogger("docspace.qualification")
 
 # 内存用量计数：tenant_id -> {"bytes_in": int, "bytes_out": int, "calls": int, "started": float}
 _usage: dict[int, dict] = {}
+
+_flush_stop = threading.Event()
+_flush_thread: threading.Thread | None = None
 
 
 def log(session, tenant_id: int | None, user_id: int | None, action: str,
@@ -40,10 +44,13 @@ def record_usage(tenant_id: int, bytes_in: int = 0, bytes_out: int = 0, calls: i
 
 
 def flush_usage(session) -> list[UsageSample]:
-    """把内存计数写入 UsageSample 并清零，返回本次写入的行。"""
+    """把内存计数写入 UsageSample 并清零，返回本次写入的行。
+
+    即使 calls=0 且 bytes_in=0，只要有 bytes_out 也落库（不丢出向带宽）。
+    """
     rows = []
     for tenant_id, cur in list(_usage.items()):
-        if cur["calls"] <= 0 and cur["bytes_in"] <= 0:
+        if cur["calls"] <= 0 and cur["bytes_in"] <= 0 and cur["bytes_out"] <= 0:
             continue
         rows.append(UsageSample(tenant_id=tenant_id, bytes_in=cur["bytes_in"],
                                 bytes_out=cur["bytes_out"], mcp_calls=cur["calls"]))
@@ -52,6 +59,30 @@ def flush_usage(session) -> list[UsageSample]:
         session.add_all(rows)
         session.commit()
     return rows
+
+
+def _flush_loop(interval: float = 30.0) -> None:
+    """后台定时 flush 线程：每 interval 秒把内存计数落库，防止进程重启丢数据。"""
+    from docspace.db import session_scope
+    while not _flush_stop.wait(interval):
+        try:
+            with session_scope() as session:
+                flush_usage(session)
+        except Exception:
+            _logger.warning("[用量] 定时 flush 失败，下次重试", exc_info=True)
+
+
+def start_usage_flusher(interval: float = 30.0) -> threading.Thread:
+    """启动后台用量 flush 线程（daemon，随进程退出）。"""
+    global _flush_thread
+    if _flush_thread is not None and _flush_thread.is_alive():
+        return _flush_thread
+    _flush_stop.clear()
+    t = threading.Thread(target=_flush_loop, args=(interval,),
+                         name="usage-flusher", daemon=True)
+    t.start()
+    _flush_thread = t
+    return t
 
 
 class AuditMiddleware:

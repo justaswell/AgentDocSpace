@@ -10,8 +10,8 @@ cp .env.example .env        # 修改所有 CHANGE_ME 强密码
 docker compose up -d --build
 ```
 
-- 管理后台：`http://<服务器>:8080`（登录见初始化）
-- MCP 端点：`http://<服务器>:8080/mcp`（Bearer API key）
+- 管理后台：`http://<服务器>:54930`（登录见初始化）
+- MCP 端点：`http://<服务器>:54930/mcp`（Bearer API key）
 - MinIO 控制台：`http://<服务器>:9001`
 
 ## 初始化
@@ -39,7 +39,7 @@ docker compose exec docspace python -m scripts.upgrade
 
 | 端口 | 服务 |
 |---|---|
-| 8080（可改 `DOCSPACE_PORT`） | 管理后台 + MCP |
+| 54930（可改 `DOCSPACE_PORT`） | 管理后台 + MCP |
 | 9001 | MinIO 控制台 |
 
 ## agent 接入

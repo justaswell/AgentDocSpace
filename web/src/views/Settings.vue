@@ -1,10 +1,14 @@
 <template>
-  <div>
+  <div class="ds-page">
+    <h1 class="ds-page-title">系统设置</h1>
+    <p class="ds-page-sub">视觉与文本模型配置、资质归集复核模式</p>
+
     <!-- VLM 配置 -->
     <el-card header="视觉模型（VLM）配置">
       <el-form label-width="140px" style="max-width: 560px">
         <el-form-item label="Base URL">
-          <el-input v-model="form.vision_base_url" placeholder="https://.../compatible-mode/v1" />
+          <el-input v-model="form.vision_base_url"
+                    :placeholder="form.vision_configured ? '（已配置，留空不变；输入新值以更换）' : 'https://.../compatible-mode/v1'" />
         </el-form-item>
         <el-form-item label="API Key">
           <el-input v-model="form.vision_api_key" type="password" show-password
@@ -36,7 +40,8 @@
       </el-alert>
       <el-form label-width="140px" style="max-width: 560px">
         <el-form-item label="Base URL">
-          <el-input v-model="form.llm_base_url" placeholder="留空则复用 VLM 配置" />
+          <el-input v-model="form.llm_base_url"
+                    :placeholder="form.llm_configured ? '（已配置，留空不变；输入新值以更换）' : '留空则复用 VLM 配置'" />
         </el-form-item>
         <el-form-item label="API Key">
           <el-input v-model="form.llm_api_key" type="password" show-password
@@ -76,7 +81,7 @@
         </el-form-item>
         <el-form-item label="VLM 兜底">
           <el-switch v-model="form.qualification_vlm_fallback" />
-          <span style="margin-left: 8px; font-size: 13px; color: #909399">
+          <span class="hint">
             开启后，OCR/LLM 判断无结果时兜底调用 VLM（费钱）；关闭则直接跳过
           </span>
         </el-form-item>
@@ -84,14 +89,6 @@
           <el-button type="primary" @click="save">保存配置</el-button>
         </el-form-item>
       </el-form>
-    </el-card>
-
-    <!-- 实例信息 -->
-    <el-card header="实例信息" style="margin-top: 16px">
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="版本">M4 dev</el-descriptions-item>
-        <el-descriptions-item label="升级通道">私有化交付时提供</el-descriptions-item>
-      </el-descriptions>
     </el-card>
   </div>
 </template>
@@ -106,10 +103,12 @@ const form = reactive({
   vision_api_key: '',
   vision_model: '',
   vision_api_key_set: false,
+  vision_configured: false,
   llm_base_url: '',
   llm_api_key: '',
   llm_model: 'qwen-plus',
   llm_api_key_set: false,
+  llm_configured: false,
   text_model: '',
   qualification_recheck_mode: 'ocr',
   qualification_vlm_fallback: false,
@@ -127,17 +126,21 @@ onMounted(async () => {
 async function loadSettings() {
   const { data } = await api.get('/settings')
   Object.assign(form, data)
+  // VW-05: base_url 不再从后端回填，保持空值让用户重新输入
+  form.vision_base_url = ''
+  form.llm_base_url = ''
   form.vision_api_key = ''
   form.llm_api_key = ''
 }
 
 async function save() {
   const body = {
-    vision_base_url: form.vision_base_url,
     vision_model: form.vision_model,
-    llm_base_url: form.llm_base_url,
     llm_model: form.llm_model,
   }
+  // VW-05: 仅当用户输入了新值才提交 base_url，避免空值覆盖已有配置
+  if (form.vision_base_url) body.vision_base_url = form.vision_base_url
+  if (form.llm_base_url) body.llm_base_url = form.llm_base_url
   if (form.vision_api_key) body.vision_api_key = form.vision_api_key
   if (form.llm_api_key) body.llm_api_key = form.llm_api_key
   if (form.qualification_recheck_mode) body.qualification_recheck_mode = form.qualification_recheck_mode
@@ -145,6 +148,10 @@ async function save() {
   const { data } = await api.put('/settings', body)
   form.vision_api_key_set = data.vision_api_key_set
   form.llm_api_key_set = data.llm_api_key_set
+  form.vision_configured = data.vision_configured
+  form.llm_configured = data.llm_configured
+  form.vision_base_url = ''
+  form.llm_base_url = ''
   form.vision_api_key = ''
   form.llm_api_key = ''
   ElMessage.success('已保存')
@@ -154,7 +161,7 @@ async function testVlm() {
   testingVlm.value = true
   vlmTestResult.value = null
   try {
-    // Save first so backend has latest config
+    // 先保存以便后端拿到最新配置
     await save()
     const { data } = await api.post('/settings/test', { type: 'vlm' })
     if (data.ok) {
@@ -203,3 +210,7 @@ async function testLlm() {
   }
 }
 </script>
+
+<style scoped>
+.hint { margin-left: 8px; font-size: 13px; color: var(--ds-muted-soft); }
+</style>

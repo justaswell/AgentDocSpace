@@ -48,3 +48,42 @@ def test_wiki_category_pages_generated(tmp_path):
             assert doc is not None and doc.status == "ready"
             text = _view_path(doc.id).read_text(encoding="utf-8")
             assert ("营业执照" if name == "营业执照" else "安全生产许可证") in text
+            # 页面不显示有效期列（时效由 MCP list_qualifications 返回）
+            assert "有效期" not in text
+
+
+def test_wiki_category_kept_after_delete(tmp_path):
+    """类别只增不减：某类别 active 资质全部删除后，类别索引页保留（空表说明），
+    且不包含已删除资质名称。"""
+    s = _seed(tmp_path)
+    from docspace.config import settings
+    settings.views_dir = str(tmp_path / "views")
+    with session_scope() as session:
+        refresh_wiki_category_pages(session, s["tid"])
+        session.commit()
+    # 删除「营业执照」类别全部 active 资质
+    with session_scope() as session:
+        for q in session.query(Qualification).filter(
+                Qualification.category == "营业执照").all():
+            q.status = "deleted"
+        session.commit()
+    with session_scope() as session:
+        refresh_wiki_category_pages(session, s["tid"])
+        session.commit()
+    with session_scope() as session:
+        qual = session.query(Department).filter(
+            Department.is_qualification.is_(True)).first()
+        keep = session.query(Document).filter(
+            Document.department_id == qual.id,
+            Document.path == "_wiki/资质库/营业执照.md").first()
+        assert keep is not None  # 类别页保留（类别只增不减）
+        text = _view_path(keep.id).read_text(encoding="utf-8")
+        assert "该类别当前无有效资质" in text   # 空类别说明
+        assert "营业执照" not in text.splitlines()[0] or text.splitlines()[0].startswith("# 营业执照")
+        # 已删资质不出现（表格中无名称）
+        assert "| 营业执照 |" not in text
+        other = session.query(Document).filter(
+            Document.department_id == qual.id,
+            Document.path == "_wiki/资质库/许可证.md").first()
+        assert other is not None  # 仍有 active 资质的类别索引保留
+        assert "安全生产许可证" in _view_path(other.id).read_text(encoding="utf-8")

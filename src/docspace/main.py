@@ -18,6 +18,16 @@ def create_app() -> FastAPI:
     独立实例（多个测试模块各自进 lifespan 不冲突）；生产 uvicorn 只用模块级
     单例 app，lifespan 仅执行一次，行为不变。
     """
+    from docspace.config import settings
+
+    # VW-01: 生产环境强制校验 admin_secret，禁止使用默认密钥
+    if settings.env == "production" and settings.admin_secret == "docspace-dev-secret-change-me":
+        raise RuntimeError(
+            "生产环境必须设置 DOCSPACE_ADMIN_SECRET 环境变量（禁止使用默认密钥）"
+        )
+
+    _is_prod = settings.env == "production"
+
     # 配置资质归集日志输出级别（uvicorn 默认 INFO，此处确保 DEBUG 也能输出）
     logging.getLogger("docspace.qualification").setLevel(logging.DEBUG)
     # MCP streamable-HTTP 子应用（API key 认证外层 + 审计/用量内层：
@@ -27,18 +37,33 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
-        from docspace.qualifications import start_qual_worker
+        from docspace.audit import start_usage_flusher
         # M11：启动时从 DB 加载后台保存的配置（DB 优先于环境变量），
         # 使后台保存的 VLM/LLM 配置在重启后仍然生效
-        from docspace.settings_store import load_settings_from_db
+        from docspace.settings_store import load_settings_from_db, start_settings_reloader
         load_settings_from_db()
-        start_qual_worker()  # 资质自动归集后台线程（daemon，随进程退出）
+        # M17: 移除自动归集后台线程——资质归集改为纯手动触发
+        start_usage_flusher()  # 用量定时落库后台线程（daemon，30s 粒度）
+        start_settings_reloader()  # M15: 配置周期重载（30s，多 worker 同步）
         # MCP 子应用的 lifespan 需手动合并：其 session manager 依赖 run() 初始化
         async with raw_mcp_app.router.lifespan_context(raw_mcp_app):
             yield
 
-    app = FastAPI(lifespan=_lifespan)
+    app = FastAPI(
+        lifespan=_lifespan,
+        docs_url=None if _is_prod else "/docs",
+        redoc_url=None if _is_prod else "/redoc",
+        openapi_url=None if _is_prod else "/openapi.json",
+    )
     app.include_router(admin_router)   # /api/admin/*（注册在前，优先于 mount）
+
+    # VW-06: 覆盖 Server 响应头，隐藏 uvicorn 指纹
+    @app.middleware("http")
+    async def _hide_server_header(request, call_next):
+        response = await call_next(request)
+        response.headers["Server"] = "docspace"
+        return response
+
 
     @app.get("/assets/{tenant_id}/{doc_id}/{index}.{ext}")
     def get_asset(tenant_id: int, doc_id: int, index: str, ext: str,

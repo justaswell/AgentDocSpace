@@ -198,10 +198,7 @@ async def test_t2_collect_qualifications_with_url(seeded):
 
 
 async def test_t2_collect_refresh_rejected_without_llm(seeded, monkeypatch):
-    """refresh=true 重新归集依赖 LLM：check_llm 不可用时拒绝并说明原因（防空跑）。"""
-    import docspace.vision as vision_mod
-    monkeypatch.setattr(vision_mod, "check_llm",
-                        lambda: {"ok": False, "error": "LLM 未配置：请设置 DOCSPACE_LLM_BASE_URL"})
+    """M17: refresh=true 不再触发归集，返回提示信息（MCP 只读模式）。"""
     ctx = resolve_api_key(seeded["admin_key"])
     token = current_user.set(ctx)
     try:
@@ -209,7 +206,7 @@ async def test_t2_collect_refresh_rejected_without_llm(seeded, monkeypatch):
             r = await _call(s, "collect_qualifications", {"refresh": True})
             data = _result_text(r)
             assert data["qualifications"] == []
-            assert "LLM" in (data.get("note") or "")
+            assert "管理后台" in (data.get("note") or "")
     finally:
         current_user.reset(token)
 
@@ -217,8 +214,8 @@ async def test_t2_collect_refresh_rejected_without_llm(seeded, monkeypatch):
 async def test_t2_audit_logged(seeded):
     """get_images 调用留审计：HTTP 全链路 tools/call → AuditLog（action=工具名）。
 
-    AuditMiddleware 在 MCP 应用返回后解析 JSON-RPC body 记录——即使无会话
-    被 MCP 拒绝，审计也已落库（通用机制对新工具自动生效，无需逐个注册）。
+    stateless 模式下无需 initialize 即可直接 tools/call，审计中间件
+    在 MCP 应用返回后解析 JSON-RPC body 记录（通用机制对新工具自动生效）。
     """
     import httpx
     from contextlib import asynccontextmanager
@@ -242,8 +239,8 @@ async def test_t2_audit_logged(seeded):
             headers={"Accept": "application/json, text/event-stream",
                      "Content-Type": "application/json",
                      "Authorization": f"Bearer {seeded['tech_key']}"})
-        # 无 MCP 会话被拒绝（400/404），但审计已记录
-        assert resp.status_code in (400, 404, 500)
+        # stateless 模式：无需 initialize，直接 tools/call 即可成功
+        assert resp.status_code == 200
     with session_scope() as session:
         rows = (session.query(AuditLog)
                 .filter(AuditLog.action == "get_images").all())

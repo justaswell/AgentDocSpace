@@ -1,3 +1,14 @@
+---
+AIGC:
+  ContentProducer: '001191110102MAD55U9H0F10002'
+  ContentPropagator: '001191110102MAD55U9H0F10002'
+  Label: '1'
+  ProduceID: '51ea55b1-3d79-4b16-8855-4aeb2012d36c'
+  PropagateID: '51ea55b1-3d79-4b16-8855-4aeb2012d36c'
+  ReservedCode1: '226add52-76b3-4ca1-8f30-3909ce9d23af'
+  ReservedCode2: '226add52-76b3-4ca1-8f30-3909ce9d23af'
+---
+
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -14,7 +25,7 @@ docker compose up -d
 python -m scripts.init_db
 
 # 启动 MCP 服务（包未安装，需 PYTHONPATH=src；scripts/* 内部已自行加 src 到 sys.path）
-PYTHONPATH=src uvicorn docspace.main:app --port 8000
+PYTHONPATH=src uvicorn docspace.main:app --port 54930
 
 # 上传演示文档
 python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
@@ -29,7 +40,7 @@ python -m pytest
 python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
 ```
 
-前端：`cd web && npm run dev`（5173 端口，`/api` 代理到后端）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。
+前端：`cd web && npm run dev`（54931 端口，`/api` 代理到后端 54930）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。端口标准 54930 段：本机开发后端 54930 / 前端 54931，Docker 对外默认 `DOCSPACE_PORT=54930`。统一启动用 `bash scripts/dev_start.sh`。
 
 系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换）。
 
@@ -64,7 +75,7 @@ Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 
 - `collect_qualifications(...)`：可见部门文档 → 提取图片 → 逐张视觉判断（vision.judge_qualification，固定 prompt 复用 VisionCache）→ 结构化资质清单；同名称+机构跨文档合并去重（sources 记全部来源）；视觉未配置/判断失败跳过并 note。**清单关键信息来自视觉提炼非原文，须回读原文核实（P5 谨慎规则），清单标注来源文档路径供复核**。
 
 ### MCP 服务（mcp_server.py）
-FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True`。10 个工具：list/stat/read/search/describe/find_qa/record_qa/write_doc/get_images/collect_qualifications，全部同步函数。write_doc 是知识库写回专用通道（仅允许 `_wiki/` 前缀路径，原始 md/txt 不可覆盖；新建/覆盖同 path 时 doc_id 不变，服务层带 ok/denied/failed 审计）。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
+FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True` + `stateless_http=True`（无状态模式：每次请求独立 transport，不追踪 session ID，服务端重启后客户端无需重新 initialize）。10 个工具：list/stat/read/search/describe/find_qa/record_qa/write_doc/get_images/collect_qualifications，全部同步函数。write_doc 是知识库写回专用通道（仅允许 `_wiki/` 前缀路径，原始 md/txt 不可覆盖；新建/覆盖同 path 时 doc_id 不变，服务层带 ok/denied/failed 审计）。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
 
 ### 管理后台（admin.py / admin_auth.py / audit.py）
 - 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 仅存哈希（security.hash_api_key），生成时明文只返回一次。
@@ -81,6 +92,8 @@ FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_
 
 ## 坑位记录（来自冒烟验证，勿踩）
 - 备份只备 `docspace-t*` 租户桶（本机 ragflow 等其他 MinIO 桶不得误备）；备份默认携带 .env。
-- mcp 1.29 streamable-HTTP session manager 每实例只能 run() 一次 → 测试须共享 lifespan；真实客户端要求先 initialize；Host 头校验需带端口。
+- mcp 1.29 streamable-HTTP session manager 每实例只能 run() 一次 → 测试须共享 lifespan；Host 头校验需带端口。已启用 `stateless_http=True`：每次请求独立 transport，不追踪 session ID，服务端重启后客户端无需重新 initialize（解决了旧 session ID 导致 404 "Session not found" 的问题）。
 - rg 单文件输出无文件名前缀，须 `--with-filename`；rg 行号为 1-based。
 - 视觉理解模型 ≠ 图像生成模型：describe 用 `qwen-vl-max` 系，不是 jarvis 的 `OPENAI_IMAGE_MODEL`。
+
+> AI生成

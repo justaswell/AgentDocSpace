@@ -1,11 +1,12 @@
 <template>
-  <div>
-    <el-card>
-      <el-alert type="info" :closable="false" style="margin-bottom: 14px"
-                title="问答对由 agent 回答沉淀与 record_qa 写入产生；命中后可跳过整条搜索-阅读链路，节省 LLM 调用" />
-      <div class="toolbar">
+  <div class="ds-page">
+    <h1 class="ds-page-title">问答沉淀</h1>
+    <p class="ds-page-sub">问答对由 agent 回答沉淀与 record_qa 写入产生；命中后可跳过整条搜索-阅读链路，节省 LLM 调用</p>
+
+    <div class="ds-sheet">
+      <div class="ds-toolbar">
         <el-button type="danger" plain @click="clearAll">一键清理</el-button>
-        <span class="spacer" />
+        <span class="ds-spacer" />
         <span class="count">共 {{ rows.length }} 条</span>
       </div>
       <el-table :data="rows" stripe empty-text="还没有问答对，agent 回答后会在此沉淀">
@@ -24,7 +25,7 @@
         <el-table-column prop="hit_count" label="命中次数" width="100" />
         <el-table-column prop="created_at" label="创建时间" width="170" />
       </el-table>
-    </el-card>
+    </div>
   </div>
 </template>
 
@@ -58,10 +59,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.toolbar { display: flex; align-items: center; margin-bottom: 14px; }
-.spacer { flex: 1; }
-.count { color: #909399; font-size: 13px; }
+.count { color: var(--ds-muted-soft); font-size: 13px; }
 .qa-imgs { display: flex; gap: 6px; flex-wrap: wrap; }
-.qa-thumb { width: 56px; height: 56px; border: 1px solid #e4e7ed; border-radius: 4px; cursor: pointer; }
-.qa-none { color: #c0c4cc; }
+.qa-thumb { width: 56px; height: 56px; border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-md); cursor: pointer; }
+.qa-none { color: var(--ds-muted-soft); }
 </style>

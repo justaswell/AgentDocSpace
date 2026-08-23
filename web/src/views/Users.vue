@@ -1,9 +1,12 @@
 <template>
-  <div>
-    <el-card>
-      <div class="toolbar">
+  <div class="ds-page">
+    <h1 class="ds-page-title">用户管理</h1>
+    <p class="ds-page-sub">管理后台账号与 agent 密钥</p>
+
+    <div class="ds-sheet">
+      <div class="ds-toolbar">
         <el-button type="primary" @click="openCreate">新建用户</el-button>
-        <span class="spacer" />
+        <span class="ds-spacer" />
       </div>
       <el-table :data="rows" stripe empty-text="暂无用户">
         <el-table-column prop="username" label="姓名" min-width="140" />
@@ -36,18 +39,18 @@
         </el-table-column>
         <el-table-column label="操作" min-width="320">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" @click="genKey(row)">生成密钥</el-button>
+            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" size="small" @click="genKey(row)">生成密钥</el-button>
             <el-popconfirm title="吊销后该用户的所有 agent 连接将立即失效" @confirm="revoke(row)">
-              <template #reference><el-button link type="danger" :disabled="!row.has_key">吊销</el-button></template>
+              <template #reference><el-button link type="danger" size="small" :disabled="!row.has_key">吊销</el-button></template>
             </el-popconfirm>
-            <el-button link :type="row.status === 'active' ? 'warning' : 'success'"
+            <el-button link size="small" :type="row.status === 'active' ? 'warning' : 'success'"
                        @click="toggleStatus(row)">
               {{ row.status === 'active' ? '停用' : '启用' }}
             </el-button>
             <el-popconfirm title="删除后该账号与 agent 连接立即失效且不可恢复，确认删除？"
                            @confirm="removeUser(row)">
-              <template #reference><el-button link type="danger">删除</el-button></template>
+              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
             </el-popconfirm>
           </template>
         </el-table-column>
@@ -57,7 +60,7 @@
                      v-model:current-page="currentPage" v-model:page-size="pageSize"
                      :page-sizes="[10, 15, 20]" background
                      @size-change="load" @current-change="load" />
-    </el-card>
+    </div>
 
     <!-- 新建/编辑用户弹窗（M9：角色三态 + 部门控件三态；R2 改动 10：复用新建，提交 PATCH） -->
     <el-dialog v-model="dialogOpen" :title="editingId ? '编辑用户' : '新建用户'" width="480px">
@@ -103,7 +106,7 @@
           <el-button @click="copyKey">复制</el-button>
         </template>
       </el-input>
-      <div style="margin-top: 12px; font-size: 13px; color: #909399">
+      <div style="margin-top: 12px; font-size: 13px; color: var(--ds-muted-soft)">
         复制到 .env：<code>DOCSPACE_API_KEY={{ plainKey }}</code>
       </div>
       <template #footer><el-button type="primary" @click="keyDialog = false">我已保存</el-button></template>
@@ -289,8 +292,3 @@ onBeforeUnmount(() => {
   if (pollTimer.value) clearInterval(pollTimer.value)
 })
 </script>
-
-<style scoped>
-.toolbar { margin-bottom: 14px; }
-.spacer { flex: 1; }
-</style>

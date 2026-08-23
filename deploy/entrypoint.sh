@@ -21,5 +21,5 @@ echo "MySQL 就绪"
 python -m scripts.upgrade
 
 # 启动后端（后台）+ nginx（前台）
-python -m uvicorn docspace.main:app --host 127.0.0.1 --port 8000 &
+python -m uvicorn docspace.main:app --host 127.0.0.1 --port 8000 --workers 2 &
 nginx -g "daemon off;"

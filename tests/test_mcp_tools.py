@@ -39,6 +39,13 @@ async def test_list_tool(seeded):
             assert not result.isError
             data = json.loads(result.content[0].text)
             assert set(data["directories"]) == {"技术部", "共享区"}
+            # list 接口返回文档数字 ID（record_qa 需要）
+            result2 = await _call(s, "list", {"path": "技术部/项目"})
+            assert not result2.isError
+            data2 = json.loads(result2.content[0].text)
+            assert len(data2["files"]) == 1
+            assert "doc_id" in data2["files"][0]
+            assert isinstance(data2["files"][0]["doc_id"], int)
     finally:
         current_user.reset(token)
 
@@ -54,6 +61,9 @@ async def test_read_tool(seeded):
             data = json.loads(result.content[0].text)
             assert "第一章内容" in data["content"]
             assert data["source_type"] == "native_text"
+            # read 接口返回文档数字 ID（record_qa 需要）
+            assert "doc_id" in data
+            assert isinstance(data["doc_id"], int)
     finally:
         current_user.reset(token)
 
@@ -82,5 +92,8 @@ async def test_stat_tool(seeded):
             data = json.loads(result.content[0].text)
             assert data["status"] == "ready"
             assert data["source_type"] == "native_text"
+            # stat 接口返回文档数字 ID（record_qa 需要）
+            assert "doc_id" in data
+            assert isinstance(data["doc_id"], int)
     finally:
         current_user.reset(token)

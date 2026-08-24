@@ -681,6 +681,7 @@ def extract_images(session: Session, user: UserContext, path: str) -> dict:
 
 def _file_entry(doc: Document) -> dict:
     return {
+        "doc_id": doc.id,
         "name": doc.path.split("/")[-1],
         "format": doc.format,
         "size_bytes": doc.size_bytes,
@@ -732,6 +733,7 @@ def stat_doc(session: Session, user: UserContext, path: str) -> dict:
     views = session.query(ReadableView).filter(ReadableView.document_id == doc.id).all()
     first = views[0] if views else None
     return {
+        "doc_id": doc.id,
         "path": path,
         "original_name": doc.original_name,
         "format": doc.format,
@@ -752,7 +754,7 @@ def read_doc(session: Session, user: UserContext, path: str,
              .filter(ReadableView.document_id == doc.id)
              .order_by(ReadableView.page, ReadableView.line_start).all())
     if not views:
-        return {"path": path, "status": doc.status, "content": "",
+        return {"doc_id": doc.id, "path": path, "status": doc.status, "content": "",
                 "source_type": None, "confidence": None,
                 "note": "文档尚未完成内容提取（该格式在 M2 归一化管线中支持）"}
     view_path = _view_path(doc.id)
@@ -769,7 +771,7 @@ def read_doc(session: Session, user: UserContext, path: str,
                   .filter(DocumentAsset.document_id == doc.id)
                   .order_by(DocumentAsset.index).all())
         return {
-            "path": path, "page": page,
+            "doc_id": doc.id, "path": path, "page": page,
             "source_type": view.source_type if view else None,
             "confidence": view.confidence if view else None,
             "content": content,
@@ -789,7 +791,7 @@ def read_doc(session: Session, user: UserContext, path: str,
               .filter(DocumentAsset.document_id == doc.id)
               .order_by(DocumentAsset.index).all())
     result = {
-        "path": path, "lines": lines, "total_lines": total_lines,
+        "doc_id": doc.id, "path": path, "lines": lines, "total_lines": total_lines,
         "source_type": first.source_type, "confidence": first.confidence,
         "images": [{"index": a.index, "page": a.page, "format": a.format,
                     "size_bytes": a.size_bytes,

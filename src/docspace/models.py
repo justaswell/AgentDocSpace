@@ -123,6 +123,9 @@ class QaPair(Base):
     answer_summary: Mapped[str] = mapped_column(Text, default="")
     doc_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON 数组
     snippet: Mapped[str] = mapped_column(Text, default="")
+    # M18: embedding 向量（JSON 序列化的 float 数组），用于语义检索替代 bigram
+    # 为空表示尚未计算（存量数据懒加载：首次被检索到时补算）
+    embedding: Mapped[str | None] = mapped_column(Text, nullable=True)
     hit_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

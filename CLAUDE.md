@@ -3,10 +3,10 @@ AIGC:
   ContentProducer: '001191110102MAD55U9H0F10002'
   ContentPropagator: '001191110102MAD55U9H0F10002'
   Label: '1'
-  ProduceID: '51ea55b1-3d79-4b16-8855-4aeb2012d36c'
-  PropagateID: '51ea55b1-3d79-4b16-8855-4aeb2012d36c'
-  ReservedCode1: '226add52-76b3-4ca1-8f30-3909ce9d23af'
-  ReservedCode2: '226add52-76b3-4ca1-8f30-3909ce9d23af'
+  ProduceID: 'c521ce36-3dc3-49b7-8671-7a3e545694e7'
+  PropagateID: 'c521ce36-3dc3-49b7-8671-7a3e545694e7'
+  ReservedCode1: '17af8d01-7ebd-477e-83c2-e5c2de93d49a'
+  ReservedCode2: '17af8d01-7ebd-477e-83c2-e5c2de93d49a'
 ---
 
 # CLAUDE.md
@@ -95,5 +95,6 @@ FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_
 - mcp 1.29 streamable-HTTP session manager 每实例只能 run() 一次 → 测试须共享 lifespan；Host 头校验需带端口。已启用 `stateless_http=True`：每次请求独立 transport，不追踪 session ID，服务端重启后客户端无需重新 initialize（解决了旧 session ID 导致 404 "Session not found" 的问题）。
 - rg 单文件输出无文件名前缀，须 `--with-filename`；rg 行号为 1-based。
 - 视觉理解模型 ≠ 图像生成模型：describe 用 `qwen-vl-max` 系，不是 jarvis 的 `OPENAI_IMAGE_MODEL`。
+- **models.py 改完必须立即跑 `python -m scripts.upgrade` 同步数据库 schema**，否则 ORM 查询新列直接 500。此错误已反复发生（至少 3 次），务必作为改完模型后的自动下一步，不可遗漏。
 
 > AI生成

@@ -84,6 +84,7 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
         _logger.debug("[judge_page] doc=%s page=%s: 页面文字为空，跳过LLM文本判断", doc.id, page)
 
     # --- No assets or single asset: legacy path ---
+    img = None
     if len(assets) <= 1:
         _logger.debug("[judge_page] doc=%s page=%s: 进入单图/无图分支 (assets=%d)", doc.id, page, len(assets))
         if vlm_fallback and (not text.strip() or llm_failed or not entries or \
@@ -281,6 +282,7 @@ def _doc_pages_text(session: Session, doc: Document) -> list[tuple[int, str]]:
         return []
     vp = _view_path(doc.id)
     if not vp.exists():
+        _logger.warning("[sync] doc=%s: 视图文件不存在 (%s)，返回空页列表", doc.id, vp)
         return []
     out = []
     for v in views:
@@ -391,12 +393,14 @@ def sync_qualifications(session: Session, doc: Document,
             r.status = "active"
             updated += 1
         else:
-            session.add(Qualification(
+            new_q = Qualification(
                 tenant_id=doc.tenant_id, department_id=qual_dept.id,
                 source_type="collect", document_id=doc.id, page=page, seq=seq,
                 asset_index=asset_idx, name=name, category=category,
                 domain=domain, org=org, valid_until=valid, description=description,
-                details=details))
+                details=details)
+            session.add(new_q)
+            by_key[key] = new_q
             added += 1
     # M17: 归集只新增不删除——不再置 deleted
     _logger.info("[sync] doc=%s: 归集完成 → 新增%d 更新%d", doc.id, added, updated)

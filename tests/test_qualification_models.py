@@ -22,7 +22,7 @@ def _setup(tmp_path):
 def test_upgrade_adds_is_qualification_column_and_table(tmp_path):
     tid = _setup(tmp_path)
     version = upgrade_engine()
-    assert version == "m17"
+    assert version == "m18"
     with session_scope() as session:
         dept = session.query(Department).filter(
             Department.tenant_id == tid, Department.is_qualification.is_(True)).first()

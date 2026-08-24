@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m17"
+CURRENT_VERSION = "m18"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:
@@ -122,6 +122,9 @@ def upgrade_engine(engine: Engine | None = None) -> str:
     if _ensure_column(engine, insp, "collect_tasks", "done_images",
                       "INTEGER NOT NULL DEFAULT 0"):
         added.append("collect_tasks.done_images")
+    # M18: QA embedding — qa_pairs.embedding (TEXT NULL, JSON-serialized float array)
+    if _ensure_column(engine, insp, "qa_pairs", "embedding", "TEXT NULL"):
+        added.append("qa_pairs.embedding")
     with engine.begin() as conn:
         conn.execute(text(
             "CREATE TABLE IF NOT EXISTS schema_versions ("

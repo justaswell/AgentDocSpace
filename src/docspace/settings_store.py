@@ -27,6 +27,10 @@ PERSISTED_KEYS: dict[str, tuple[str, type]] = {
     "text_model": ("text_model", str),
     "qualification_recheck_mode": ("qualification_recheck_mode", str),
     "qualification_vlm_fallback": ("qualification_vlm_fallback", bool),
+    # M18: Embedding 配置（QA 语义检索）
+    "embedding_base_url": ("embedding_base_url", str),
+    "embedding_api_key": ("embedding_api_key", str),
+    "embedding_model": ("embedding_model", str),
 }
 
 

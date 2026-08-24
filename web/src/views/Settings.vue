@@ -1,7 +1,7 @@
 <template>
   <div class="ds-page">
     <h1 class="ds-page-title">系统设置</h1>
-    <p class="ds-page-sub">视觉与文本模型配置、资质归集复核模式</p>
+    <p class="ds-page-sub">视觉、文本、向量化模型配置、资质归集复核模式</p>
 
     <!-- VLM 配置 -->
     <el-card header="视觉模型（VLM）配置">
@@ -66,6 +66,39 @@
       </el-alert>
     </el-card>
 
+    <!-- Embedding 配置 -->
+    <el-card header="向量化模型（Embedding）配置" style="margin-top: 16px">
+      <el-alert type="info" :closable="false" style="margin-bottom: 16px">
+        用于 QA 问答对语义检索。配置后 record_qa 自动合并近似问题、find_qa 按语义匹配；留空则降级为 bigram 词法匹配（旧逻辑）。
+      </el-alert>
+      <el-form label-width="140px" style="max-width: 560px">
+        <el-form-item label="Base URL">
+          <el-input v-model="form.embedding_base_url"
+                    :placeholder="form.embedding_configured ? '（已配置，留空不变；输入新值以更换）' : 'https://.../compatible-mode/v1'" />
+        </el-form-item>
+        <el-form-item label="API Key">
+          <el-input v-model="form.embedding_api_key" type="password" show-password
+                    :placeholder="form.embedding_api_key_set ? '（已配置，重新输入以更换）' : '未配置'" />
+        </el-form-item>
+        <el-form-item label="模型名">
+          <el-select v-model="form.embedding_model" allow-create filterable style="width: 100%">
+            <el-option label="Text-Embedding-v3" value="text-embedding-v3" />
+            <el-option label="Text-Embedding-v2" value="text-embedding-v2" />
+            <el-option label="Text-Embedding-v1" value="text-embedding-v1" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="save">保存配置</el-button>
+          <el-button :loading="testingEmbedding" @click="testEmbedding">测试连通性</el-button>
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="embeddingTestResult" :title="embeddingTestResult.title"
+                :type="embeddingTestResult.ok ? 'success' : 'error'" :closable="true"
+                style="margin-top: 12px" @close="embeddingTestResult = null">
+        <pre style="margin:0;white-space:pre-wrap">{{ embeddingTestResult.detail }}</pre>
+      </el-alert>
+    </el-card>
+
     <!-- 资质复核模式 -->
     <el-card header="资质归集复核模式" style="margin-top: 16px">
       <el-alert type="info" :closable="false" style="margin-bottom: 16px">
@@ -109,6 +142,11 @@ const form = reactive({
   llm_model: 'qwen-plus',
   llm_api_key_set: false,
   llm_configured: false,
+  embedding_base_url: '',
+  embedding_api_key: '',
+  embedding_model: 'text-embedding-v3',
+  embedding_api_key_set: false,
+  embedding_configured: false,
   text_model: '',
   qualification_recheck_mode: 'ocr',
   qualification_vlm_fallback: false,
@@ -116,8 +154,10 @@ const form = reactive({
 
 const testingVlm = ref(false)
 const testingLlm = ref(false)
+const testingEmbedding = ref(false)
 const vlmTestResult = ref(null)
 const llmTestResult = ref(null)
+const embeddingTestResult = ref(null)
 
 onMounted(async () => {
   await loadSettings()
@@ -131,18 +171,23 @@ async function loadSettings() {
   form.llm_base_url = ''
   form.vision_api_key = ''
   form.llm_api_key = ''
+  form.embedding_base_url = ''
+  form.embedding_api_key = ''
 }
 
 async function save() {
   const body = {
     vision_model: form.vision_model,
     llm_model: form.llm_model,
+    embedding_model: form.embedding_model,
   }
   // VW-05: 仅当用户输入了新值才提交 base_url，避免空值覆盖已有配置
   if (form.vision_base_url) body.vision_base_url = form.vision_base_url
   if (form.llm_base_url) body.llm_base_url = form.llm_base_url
+  if (form.embedding_base_url) body.embedding_base_url = form.embedding_base_url
   if (form.vision_api_key) body.vision_api_key = form.vision_api_key
   if (form.llm_api_key) body.llm_api_key = form.llm_api_key
+  if (form.embedding_api_key) body.embedding_api_key = form.embedding_api_key
   if (form.qualification_recheck_mode) body.qualification_recheck_mode = form.qualification_recheck_mode
   body.qualification_vlm_fallback = form.qualification_vlm_fallback
   const { data } = await api.put('/settings', body)
@@ -150,10 +195,14 @@ async function save() {
   form.llm_api_key_set = data.llm_api_key_set
   form.vision_configured = data.vision_configured
   form.llm_configured = data.llm_configured
+  form.embedding_api_key_set = data.embedding_api_key_set
+  form.embedding_configured = data.embedding_configured
   form.vision_base_url = ''
   form.llm_base_url = ''
   form.vision_api_key = ''
   form.llm_api_key = ''
+  form.embedding_base_url = ''
+  form.embedding_api_key = ''
   ElMessage.success('已保存')
 }
 
@@ -207,6 +256,32 @@ async function testLlm() {
     llmTestResult.value = { ok: false, title: 'LLM 测试异常', detail: e.message || String(e) }
   } finally {
     testingLlm.value = false
+  }
+}
+
+async function testEmbedding() {
+  testingEmbedding.value = true
+  embeddingTestResult.value = null
+  try {
+    await save()
+    const { data } = await api.post('/settings/test', { type: 'embedding' })
+    if (data.ok) {
+      embeddingTestResult.value = {
+        ok: true,
+        title: `Embedding 连通正常（${data.model}）`,
+        detail: data.response,
+      }
+    } else {
+      embeddingTestResult.value = {
+        ok: false,
+        title: 'Embedding 连接失败',
+        detail: data.error || `HTTP ${data.status}`,
+      }
+    }
+  } catch (e) {
+    embeddingTestResult.value = { ok: false, title: 'Embedding 测试异常', detail: e.message || String(e) }
+  } finally {
+    testingEmbedding.value = false
   }
 }
 </script>

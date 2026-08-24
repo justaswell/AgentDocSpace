@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = "qwen-plus"
+    # Embedding config (QA semantic search): independent from vision/llm
+    # If empty, find_qa / record_qa degrade to bigram Dice similarity
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = "text-embedding-v3"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
     # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖

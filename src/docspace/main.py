@@ -45,6 +45,9 @@ def create_app() -> FastAPI:
         # M17: 移除自动归集后台线程——资质归集改为纯手动触发
         start_usage_flusher()  # 用量定时落库后台线程（daemon，30s 粒度）
         start_settings_reloader()  # M15: 配置周期重载（30s，多 worker 同步）
+        # M18: QA 问答对定时清理（每小时 LLM 合并去重，APScheduler daemon）
+        from docspace.qa_cleanup import start_qa_cleanup_scheduler
+        start_qa_cleanup_scheduler()
         # MCP 子应用的 lifespan 需手动合并：其 session manager 依赖 run() 初始化
         async with raw_mcp_app.router.lifespan_context(raw_mcp_app):
             yield

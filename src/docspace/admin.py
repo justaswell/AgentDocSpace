@@ -5,7 +5,8 @@ import mimetypes
 import time
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi import (APIRouter, Body, Depends, File, Form, Header,
+                     HTTPException, Response, UploadFile)
 from sqlalchemy import func
 
 from docspace.admin_auth import create_token, decode_token, verify_password
@@ -888,22 +889,37 @@ def view_doc_text(doc_id: int, payload: dict = Depends(_auth_header)):
 
 
 @router.get("/qa")
-def list_qa(payload: dict = Depends(_auth_header)):
+def list_qa(page: int | None = None, page_size: int = 20,
+             search: str | None = None,
+             payload: dict = Depends(_auth_header)):
+    """QA 问答对列表。不传 page 时返回全量数组（兼容旧行为）；
+    传 page 时返回分页结构 {items, total, page, page_size}。
+    search 可选：模糊匹配 question 字段。"""
     from docspace.models import DocumentAsset, QaPair
     from docspace.services import sign_asset_url
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        rows = session.query(QaPair).filter(QaPair.tenant_id == tenant_id).all()
+        q = session.query(QaPair).filter(QaPair.tenant_id == tenant_id)
+        if search:
+            q = q.filter(QaPair.question.contains(search))
+        if page is not None:
+            if page < 1:
+                raise HTTPException(status_code=400, detail="page 必须 >= 1")
+            page_size = max(1, min(page_size, 200))
+            total = q.count()
+            rows = (q.order_by(QaPair.id.desc())
+                    .offset((page - 1) * page_size).limit(page_size).all())
+        else:
+            rows = q.order_by(QaPair.id.desc()).all()
+
         visible = _visible_dept_ids(session, payload)
         items = []
-        for q in rows:
+        for qa in rows:
             try:
-                doc_ids = json.loads(q.doc_ids)
+                doc_ids = json.loads(qa.doc_ids)
             except json.JSONDecodeError:
                 doc_ids = []
-            # M10：图片 URL 按可见部门过滤（dept_admin 不签发不可见部门文档的资产 URL；
-            # 问答文本列表本身是既有行为，不在此收窄）
             q_assets = (session.query(DocumentAsset)
                         .filter(DocumentAsset.document_id.in_(doc_ids or [0])))
             if visible is not None:
@@ -911,13 +927,100 @@ def list_qa(payload: dict = Depends(_auth_header)):
                             .filter(Document.department_id.in_(visible)))
             assets = (q_assets.order_by(DocumentAsset.document_id,
                                         DocumentAsset.index).all())
-            items.append({"id": q.id, "question": q.question,
-                          "answer_summary": q.answer_summary,
-                          "snippet": q.snippet, "hit_count": q.hit_count,
+            items.append({"id": qa.id, "question": qa.question,
+                          "answer_summary": qa.answer_summary,
+                          "snippet": qa.snippet, "hit_count": qa.hit_count,
                           "doc_ids": sorted(doc_ids or []),
                           "images": [sign_asset_url(a) for a in assets],
-                          "created_at": q.created_at.isoformat()})
+                          "created_at": qa.created_at.isoformat()})
+        if page is not None:
+            return {"items": items, "total": total, "page": page, "page_size": page_size}
         return items
+
+
+@router.put("/qa/{qa_id}")
+def update_qa(qa_id: int, body: dict = Body(...),
+             payload: dict = Depends(_auth_header)):
+    """编辑问答对（question / answer_summary / snippet）。
+    改 question 时重算 embedding（M18）。"""
+    from docspace.models import QaPair
+    from docspace.qa import _compute_embedding, _serialize_embedding
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        qa = (session.query(QaPair)
+              .filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first())
+        if qa is None:
+            raise HTTPException(status_code=404, detail="问答对不存在")
+        new_question = body.get("question")
+        if new_question and new_question != qa.question:
+            qa.question = new_question
+            # 重算 embedding
+            emb = _compute_embedding(new_question)
+            if emb is not None:
+                qa.embedding = _serialize_embedding(emb)
+            else:
+                qa.embedding = None
+        if "answer_summary" in body:
+            qa.answer_summary = body["answer_summary"]
+        if "snippet" in body:
+            qa.snippet = body["snippet"]
+        session.commit()
+        return {"ok": True}
+
+
+@router.delete("/qa/{qa_id}")
+def delete_qa(qa_id: int, payload: dict = Depends(_auth_header)):
+    """删除单条问答对。"""
+    from docspace.models import QaPair
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        qa = (session.query(QaPair)
+              .filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first())
+        if qa is None:
+            raise HTTPException(status_code=404, detail="问答对不存在")
+        session.delete(qa)
+        session.commit()
+        return {"ok": True}
+
+
+@router.get("/qa/export")
+def export_qa(payload: dict = Depends(_auth_header)):
+    """导出全量问答对 JSON。"""
+    from docspace.models import QaPair
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        rows = (session.query(QaPair)
+                .filter(QaPair.tenant_id == tenant_id)
+                .order_by(QaPair.id).all())
+        items = []
+        for qa in rows:
+            try:
+                doc_ids = json.loads(qa.doc_ids)
+            except json.JSONDecodeError:
+                doc_ids = []
+            items.append({"id": qa.id, "question": qa.question,
+                          "answer_summary": qa.answer_summary,
+                          "snippet": qa.snippet, "hit_count": qa.hit_count,
+                          "doc_ids": sorted(doc_ids or []),
+                          "created_at": qa.created_at.isoformat(),
+                          "updated_at": qa.updated_at.isoformat() if hasattr(qa, 'updated_at') else None})
+        return Response(content=json.dumps(items, ensure_ascii=False, indent=2),
+                         media_type="application/json",
+                         headers={"Content-Disposition": "attachment; filename=qa_export.json"})
+
+
+@router.post("/qa/cleanup")
+def trigger_qa_cleanup(payload: dict = Depends(_auth_header)):
+    """手动触发 QA 问答对 LLM 合并去重。"""
+    from docspace.qa_cleanup import cleanup_qa
+
+    tenant_id = _tenant_or_403(payload)
+    with session_scope() as session:
+        result = cleanup_qa(session, tenant_id)
+        return result
 
 
 @router.delete("/qa")
@@ -1003,6 +1106,9 @@ def get_settings(payload: dict = Depends(_auth_header)):
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
+            "embedding_configured": bool(settings.embedding_base_url),
+            "embedding_model": settings.embedding_model,
+            "embedding_api_key_set": bool(settings.embedding_api_key),
             "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
             "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
 
@@ -1010,7 +1116,7 @@ def get_settings(payload: dict = Depends(_auth_header)):
 @router.put("/settings")
 def put_settings(body: dict, payload: dict = Depends(_auth_header)):
     # M11：配置持久化——写 DB（upsert）并同步内存，重启后仍生效；
-    # 仅处理白名单键（vision/llm/text/资质归集模式），其余 body 字段忽略
+    # 仅处理白名单键（vision/llm/text/embedding/资质归集模式），其余 body 字段忽略
     save_settings(body)
     # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
     return {"vision_configured": bool(settings.vision_base_url),
@@ -1020,16 +1126,38 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
             "llm_model": settings.llm_model,
             "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
             "text_model": settings.text_model,
+            "embedding_configured": bool(settings.embedding_base_url),
+            "embedding_model": settings.embedding_model,
+            "embedding_api_key_set": bool(settings.embedding_api_key),
             "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
             "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
 
 
 @router.post("/settings/test")
 def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
-    """Test VLM or LLM connectivity. body: {"type": "vlm"|"llm"}"""
+    """Test VLM, LLM or Embedding connectivity. body: {"type": "vlm"|"llm"|"embedding"}"""
     import httpx
     test_type = body.get("type", "vlm")
-    if test_type == "llm":
+    if test_type == "embedding":
+        api_key = settings.embedding_api_key
+        base_url = settings.embedding_base_url.rstrip("/")
+        model = settings.embedding_model
+        if not api_key or not base_url:
+            return {"ok": False, "error": "Embedding API not configured"}
+        try:
+            resp = httpx.post(f"{base_url}/embeddings",
+                             headers={"Authorization": f"Bearer {api_key}"},
+                             json={"model": model, "input": "hello"},
+                             timeout=30)
+            if resp.status_code == 200:
+                dim = len(resp.json()["data"][0]["embedding"])
+                return {"ok": True, "model": model,
+                        "response": f"OK, vector dimension = {dim}"}
+            else:
+                return {"ok": False, "status": resp.status_code, "error": resp.text[:300]}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+    elif test_type == "llm":
         api_key = settings.llm_api_key or settings.vision_api_key
         base_url = (settings.llm_base_url or settings.vision_base_url).rstrip("/")
         model = settings.llm_model or settings.text_model

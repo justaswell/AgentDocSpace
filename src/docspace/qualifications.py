@@ -13,15 +13,33 @@ _logger = logging.getLogger("docspace.qualification")
 
 QUAL_CATEGORIES = ("营业执照", "许可证", "认证证书", "其他")
 
+# 小图片过滤阈值（字节）：< 5KB 的图片通常是 logo/水印/装饰图，
+# OCR 识别出零星文字后易被 LLM 误判为资质，归集时过滤掉
+_MIN_ASSET_BYTES = 5120
+
+# 独立图片文档格式：图片本身就是文档内容，不应用 size 过滤
+_IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif"}
+
+
+def _is_standalone_image(doc: Document) -> bool:
+    """是否为独立图片文档（图片本身就是文档内容，不是内嵌图）。"""
+    return (doc.format or "").lower() in _IMAGE_FORMATS
+
 
 def _page_assets(session, doc: Document, page: int) -> list[tuple[int, bytes, str]]:
-    """返回某页所有 asset 图片 [(index, image_bytes, mime)]，按 size 降序；无 asset 返回 []。"""
+    """返回某页所有 asset 图片 [(index, image_bytes, mime)]，按 size 降序；无 asset 返回 []。
+
+    过滤 < 5KB 的小图片（logo/水印/装饰），避免 OCR 噪声导致误判。
+    """
     from docspace.storage import get_storage
 
-    assets = (session.query(DocumentAsset)
+    query = (session.query(DocumentAsset)
               .filter(DocumentAsset.document_id == doc.id,
-                      DocumentAsset.page == page)
-              .order_by(DocumentAsset.size_bytes.desc()).all())
+                      DocumentAsset.page == page))
+    # 独立图片文档不过滤 size（图片本身就是文档内容）
+    if not _is_standalone_image(doc):
+        query = query.filter(DocumentAsset.size_bytes >= _MIN_ASSET_BYTES)
+    assets = query.order_by(DocumentAsset.size_bytes.desc()).all()
     result = []
     for a in assets:
         try:
@@ -196,11 +214,12 @@ def judge_page(session, doc: Document, page: int, text: str) -> list[dict]:
     if per_image_entries:
         _logger.info("[judge_page] doc=%s page=%s: 多图复核完成，返回%d条", doc.id, page, len(per_image_entries))
         return per_image_entries
-    # fallback: use page-level LLM entries with largest asset
-    _logger.info("[judge_page] doc=%s page=%s: 多图复核无结果，回退到页面级LLM结果%d条", doc.id, page, len(entries))
-    ai = assets[0][0]
+    # fallback: use page-level LLM entries, but do NOT bind to largest asset
+    # （多图复核无结果说明每张图的 OCR 都没识别出资质文字，页面级 LLM 的结果
+    # 可能来自页面正文而非图片，绑图会导致图片-内容错配）
+    _logger.info("[judge_page] doc=%s page=%s: 多图复核无结果，回退到页面级LLM结果%d条（不绑图）", doc.id, page, len(entries))
     for e in entries:
-        e["_asset_index"] = ai
+        e["_asset_index"] = None
     return entries
 
 
@@ -332,6 +351,10 @@ def sync_qualifications(session: Session, doc: Document,
     asset_page = {}
     asset_count_per_page: dict[int, int] = {}
     for _a in _assets:
+        # 过滤小图片（logo/水印/装饰），不参与 asset_page fallback 绑定
+        # 独立图片文档不过滤（图片本身就是文档内容）
+        if not _is_standalone_image(doc) and _a.size_bytes < _MIN_ASSET_BYTES:
+            continue
         _cur = asset_page.get(_a.page)
         if _cur is None or _a.size_bytes > _cur[1]:
             asset_page[_a.page] = (_a.index, _a.size_bytes)

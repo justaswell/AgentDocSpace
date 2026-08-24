@@ -42,28 +42,49 @@ let storeInst = null
 async function load() {
   const { data } = await api.get('/usage')
   cards.value = [{ label: 'MCP 调用次数', value: data.mcp_calls }]
-  const fullTs = data.bandwidth.map((s) => s.ts)   // ISO ts (tooltip + series)
-  const inB = data.bandwidth.map((s) => [s.ts, Number((s.bytes_in / 1024).toFixed(1))])
-  const outB = data.bandwidth.map((s) => [s.ts, Number((s.bytes_out / 1024).toFixed(1))])
+
+  // 按固定时间桶聚合原始采样点，消除 30s 稀疏抖动
+  const BUCKET_MS = 10 * 60 * 1000  // 10 分钟一桶
+  const buckets = new Map()
+  for (const s of data.bandwidth) {
+    const t = new Date(s.ts).getTime()
+    const bucketKey = Math.floor(t / BUCKET_MS) * BUCKET_MS
+    if (!buckets.has(bucketKey)) {
+      buckets.set(bucketKey, { ts: bucketKey, bytes_in: 0, bytes_out: 0, count: 0 })
+    }
+    const b = buckets.get(bucketKey)
+    b.bytes_in += s.bytes_in
+    b.bytes_out += s.bytes_out
+    b.count += 1
+  }
+  const bucketArr = [...buckets.values()].sort((a, b) => a.ts - b.ts)
+  const fullTs = bucketArr.map((b) => {
+    const d = new Date(b.ts)
+    return d.toISOString().slice(0, 19).replace('T', ' ')
+  })
+  const inB = bucketArr.map((b) => [b.ts, Number((b.bytes_in / 1024).toFixed(1))])
+  const outB = bucketArr.map((b) => [b.ts, Number((b.bytes_out / 1024).toFixed(1))])
+
   if (!bandInst) bandInst = echarts.init(bandChart.value)
   bandInst.setOption({
     tooltip: {
       trigger: 'axis',
       formatter: (params) => {
-        const ts = fullTs[params[0].dataIndex].replace('T', ' ')
-        const lines = [ts]
+        const ts = fullTs[params[0].dataIndex]
+        const lines = [`<b>${ts}</b>`]
         params.forEach((s) => {
-          lines.push(`${s.marker} ${s.seriesName}: ${s.value[1]} KB`)
+          lines.push(`${s.marker} ${s.seriesName}: <b>${s.value[1]}</b> KB`)
         })
         return lines.join('<br/>')
       },
     },
     legend: { data: ['入站 KB', '出站 KB'], textStyle: { color: '#6c6a64' } },
-    grid: { left: 44, right: 16, top: 36, bottom: 28 },
+    grid: { left: 56, right: 56, top: 36, bottom: 32 },
     xAxis: {
       type: 'time',
       minInterval: 3600 * 1000,   // 标签最小间隔 1 小时
       axisLine: { lineStyle: { color: '#e6dfd8' } },
+      axisTick: { alignWithLabel: true },
       axisLabel: {
         color: '#8e8b82',
         formatter: (val) => {
@@ -71,13 +92,49 @@ async function load() {
           return String(d.getHours()).padStart(2, '0') + ':00'
         },
       },
+      splitLine: { show: true, lineStyle: { color: '#f2ede7' } },
     },
-    yAxis: { type: 'value', splitLine: { lineStyle: { color: '#ebe6df' } }, axisLabel: { color: '#8e8b82' } },
+    yAxis: [
+      {
+        name: '入站 KB',
+        type: 'value',
+        splitLine: { lineStyle: { color: '#ebe6df' } },
+        axisLabel: { color: '#8e8b82' },
+        nameTextStyle: { color: '#8e8b82', fontSize: 11, padding: [0, 0, 4, 0] },
+      },
+      {
+        name: '出站 KB',
+        type: 'value',
+        splitLine: { show: false },
+        axisLabel: { color: '#8e8b82' },
+        nameTextStyle: { color: '#8e8b82', fontSize: 11, padding: [0, 0, 4, 0] },
+      },
+    ],
     series: [
-      { name: '入站 KB', type: 'line', data: inB, smooth: true, symbol: 'none',
-        itemStyle: { color: '#cc785c' }, lineStyle: { color: '#cc785c' } },
-      { name: '出站 KB', type: 'line', data: outB, smooth: true, symbol: 'none',
-        itemStyle: { color: '#5db8a6' }, lineStyle: { color: '#5db8a6' } },
+      {
+        name: '入站 KB', type: 'line', data: inB, yAxisIndex: 0,
+        smooth: 0.3, symbol: 'none',
+        lineStyle: { color: '#5b8ff9', width: 2.5 },
+        itemStyle: { color: '#5b8ff9' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(91, 143, 249, 0.25)' },
+            { offset: 1, color: 'rgba(91, 143, 249, 0)' },
+          ]),
+        },
+      },
+      {
+        name: '出站 KB', type: 'line', data: outB, yAxisIndex: 1,
+        smooth: 0.3, symbol: 'none',
+        lineStyle: { color: '#5db8a6', width: 2.5 },
+        itemStyle: { color: '#5db8a6' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(93, 184, 166, 0.25)' },
+            { offset: 1, color: 'rgba(93, 184, 166, 0)' },
+          ]),
+        },
+      },
     ],
   })
   if (!storeInst) storeInst = echarts.init(storeChart.value)

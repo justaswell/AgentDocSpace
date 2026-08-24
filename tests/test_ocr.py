@@ -176,7 +176,8 @@ def test_embedded_ocr_paragraph_and_search(seeded, monkeypatch):
     doc_id = _upload(seeded, "图文.docx", docx)
     with session_scope() as session:
         assert session.get(Document, doc_id).status == "ready"
-    r = _read(seeded, "技术部/图文.docx", page=1)
+    # OOXML 独立编号空间：文本 page=1，OCR 段落 page=2（text_page_count + index）
+    r = _read(seeded, "技术部/图文.docx", page=2)
     assert "OCR 提取" in r["content"]
     assert "CERT-2026-0001" in r["content"]
     hits = _search(seeded, "CERT-2026-0001")
@@ -200,10 +201,10 @@ def test_embedded_ocr_failure_marked(seeded, monkeypatch):
     doc_id = _upload(seeded, "混排.docx", docx)
     with session_scope() as session:
         assert session.get(Document, doc_id).status == "ready"  # 单图失败不阻断
-    r = _read(seeded, "技术部/混排.docx", page=1)
+    # OOXML 独立编号空间：文本 page=1，图1 page=2，图2 page=3
+    r = _read(seeded, "技术部/混排.docx", page=2)
     assert "OCR 失败" in r["content"]
-    # 第 2 张图段落落在新页 page=2（OOXML media 序号 > 文档页数）
-    r2 = _read(seeded, "技术部/混排.docx", page=2)
+    r2 = _read(seeded, "技术部/混排.docx", page=3)
     assert "第二张图文字" in r2["content"]
 
 
@@ -221,3 +222,22 @@ def test_ocr_without_vision_api(seeded, monkeypatch):
         assert views[0].source_type == "ocr"
     r = _read(seeded, "技术部/纯图.png", page=1)
     assert "无视觉也识别" in r["content"]
+
+
+# ---- R4-3: OOXML 独立编号空间——OCR 段落不与文本页混合 ----
+def test_ooxml_ocr_not_mixed_with_text_page(seeded, monkeypatch):
+    """DOCX 文本页(page=1)不含 OCR 标记，OCR 段落在独立页(page>=2)。"""
+    _mock_ocr(monkeypatch, text="证书编号：CERT-2026-0001")
+    docx = _docx_with_media([("image1.png", _png_bytes())])
+    doc_id = _upload(seeded, "图文分离.docx", docx)
+    with session_scope() as session:
+        assert session.get(Document, doc_id).status == "ready"
+    # page=1 是纯文本页，不应包含 OCR 标记
+    r1 = _read(seeded, "技术部/图文分离.docx", page=1)
+    assert "文档正文" in r1["content"]
+    assert "OCR 提取" not in r1["content"]
+    assert "OCR 失败" not in r1["content"]
+    # page=2 是 OCR 段落页
+    r2 = _read(seeded, "技术部/图文分离.docx", page=2)
+    assert "OCR 提取" in r2["content"]
+    assert "CERT-2026-0001" in r2["content"]

@@ -181,12 +181,23 @@ def _append_ocr_paragraphs(doc: Document, images: list[tuple[int, str, bytes]],
     单图 OCR 失败 → 段落标注「OCR 失败，可用 describe 查看原图」；
     OCR 未识别到文字 → 标注提示走 describe。单图失败不阻断文档（D8）。
     图片列表由调用方在视图写入成功后登记资产。
+
+    OOXML 格式（docx/pptx/xlsx）的图片 page 编号是 media 自然排序序号，
+    与文本页编号（mammoth 100 行分页 / pptx slide 序号）是两套独立体系。
+    当编号重叠时，图片与文本内容无对应关系，不应拼入同一页。
+    此处对 OOXML 格式使用独立编号空间（文本页数 + asset 序号），
+    确保 OCR 段落作为独立页追加，不与文本页混合。
     """
     from docspace.ocr import ocr_text
 
     if not images:
         return pages
     page_text = {p: t for p, t in pages}
+    existing_pages = set(page_text.keys())
+    # OOXML 格式使用独立编号空间，避免与文本页混合
+    # PDF 的 page 编号是真实页码，可以拼入
+    is_ooxml = doc.format in _OOXML_MEDIA or doc.format in ("doc", "ppt", "xls")
+    text_page_count = max(existing_pages) if existing_pages else 0
     for index, (page, f, img) in enumerate(images, 1):
         ref = f'![图片{index}](#asset-{index} "{f}")'
         try:
@@ -199,9 +210,15 @@ def _append_ocr_paragraphs(doc: Document, images: list[tuple[int, str, bytes]],
                 para = f"{ref}\n> OCR 提取——非原文，关键信息请核对原图\n{text}"
             else:
                 para = f"{ref}\n> OCR 未识别到文字，可用 describe 查看原图"
-        page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
-    # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
-    # 新页追加在末尾（视图行号架构不变：页间连续写入）
+        if is_ooxml:
+            # OOXML: 使用独立编号空间（文本页数 + asset 序号），
+            # 确保 OCR 段落作为独立页，不与文本页混合
+            ocr_page = text_page_count + index
+            page_text[ocr_page] = para + "\n"
+        else:
+            # PDF: page 是真实页码，拼入对应页末尾
+            page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
+    # 保持原页顺序；新页追加在末尾（视图行号架构不变：页间连续写入）
     out = [(p, page_text[p]) for p, _ in pages]
     out += [(pg, page_text[pg]) for pg in page_text if pg not in dict(pages)]
     return out
@@ -239,6 +256,10 @@ def _append_vlm_paragraphs(session: Session, doc: Document,
     if not images:
         return pages
     page_text = {p: t for p, t in pages}
+    existing_pages = set(page_text.keys())
+    # OOXML 格式使用独立编号空间（与 _append_ocr_paragraphs 同逻辑）
+    is_ooxml = doc.format in _OOXML_MEDIA or doc.format in ("doc", "ppt", "xls")
+    text_page_count = max(existing_pages) if existing_pages else 0
     for index, (page, f, img) in enumerate(images, 1):
         ref = f'![图片{index}](#asset-{index} "{f}")'
         context = page_text.get(page, "").strip()
@@ -256,9 +277,12 @@ def _append_vlm_paragraphs(session: Session, doc: Document,
                 para = f"{ref}\n> 转述跳过——视觉 API 未配置，可用 describe/get_images 查看原图"
         else:
             para = f"{ref}\n> 转述——视觉模型解读，非原文，关键信息请查看原图\n{text}"
-        page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
-    # 保持原页顺序；图片页超出原文档页数（OOXML media 序号 > 文档页）时
-    # 新页追加在末尾（视图行号架构不变：页间连续写入）
+        if is_ooxml:
+            ocr_page = text_page_count + index
+            page_text[ocr_page] = para + "\n"
+        else:
+            page_text[page] = (page_text.get(page, "")).rstrip("\n") + "\n" + para + "\n"
+    # 保持原页顺序；新页追加在末尾（视图行号架构不变：页间连续写入）
     out = [(p, page_text[p]) for p, _ in pages]
     out += [(pg, page_text[pg]) for pg in page_text if pg not in dict(pages)]
     return out

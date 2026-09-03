@@ -4,6 +4,26 @@ from docspace.config import settings
 
 
 @pytest.fixture(autouse=True)
+def demo_credentials_pin():
+    """测试固定使用旧演示凭据 admin/admin123 登录 seed_demo 创建的账号。
+
+    生产默认超管凭据已收敛到配置（settings.seed_admin_*，默认 ry19 /
+    Tzdx*%!2023）；测试不依赖生产默认值，统一钉死为固定值以保证可复现，
+    与 seed_demo 的配置读取逻辑解耦（配置驱动行为由 test_seed 单独覆盖）。
+    """
+    settings.seed_admin_username = "admin"
+    settings.seed_admin_password = "admin123"
+    # 厂商演示账号同理：生产默认 tzdx / TzDx&**facai66（配置驱动），测试钉死旧值
+    settings.seed_vendor_username = "vendor_ops"
+    settings.seed_vendor_password = "vendor123"
+    # 厂商权限：生产默认受限代管（vendor_full_access=false）；测试沿用旧
+    # 全权厂商行为（既有用例覆盖），受限模式由 test_vendor_limited 内
+    # monkeypatch 单独覆盖。
+    settings.vendor_full_access = True
+    yield
+
+
+@pytest.fixture(autouse=True)
 def use_local_storage(tmp_path):
     """所有测试强制使用本地文件存储与视图目录，避免连接真实 MinIO。"""
     settings.use_local_storage = True

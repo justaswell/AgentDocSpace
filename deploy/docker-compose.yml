@@ -57,7 +57,11 @@ services:
       DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
       DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}
     ports:
+      # MCP + 资源访问通道（对外；agent 连接此端口，URL 保持不变）
       - "${DOCSPACE_PORT:-54930}:80"
+      # 管理后台（默认仅监听宿主机回环 127.0.0.1:54932：本机或 SSH 隧道访问；
+      # 公网直连请改成 0.0.0.0:54932 并配合 deploy/nginx.conf 的 IP 白名单）
+      - "${DOCSPACE_ADMIN_PORT:-127.0.0.1:54932}:8081"
     volumes:
       - views_data:/data/views
 

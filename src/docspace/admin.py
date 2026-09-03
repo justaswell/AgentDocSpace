@@ -9,7 +9,8 @@ from fastapi import (APIRouter, Body, Depends, File, Form, Header,
                      HTTPException, Response, UploadFile)
 from sqlalchemy import func
 
-from docspace.admin_auth import create_token, decode_token, verify_password
+from docspace.admin_auth import (create_token, decode_token, hash_password,
+                                 password_strength_error, verify_password)
 from docspace.config import settings
 from docspace.db import session_scope
 from docspace.models import AuditLog, Department, Document, Tenant, User
@@ -112,6 +113,39 @@ def login(body: dict):
 @router.get("/me")
 def me(payload: dict = Depends(_auth_header)):
     return payload
+
+
+@router.post("/password")
+def change_password(body: dict, payload: dict = Depends(_auth_header)):
+    """自助修改密码（后台登录账号用；普通 user 不可登录后台，天然用不到）。
+
+    弱口令校验：新密码须过 password_strength_error；旧密码校验不过不改。
+    改密后旧 JWT 在剩余有效期内仍可用（无 token 版本机制），如担心泄露
+    可在改密后重新登录（登录会签发新 token）。
+    """
+    from docspace.audit import log
+
+    uid = payload.get("user_id")
+    if uid is None or uid < 0:  # vendor_admin 派生会话（user_id=-1）无独立账号
+        raise HTTPException(status_code=400, detail="该会话无独立账号，不可修改密码")
+    old_pw = body.get("old_password") or ""
+    new_pw = body.get("new_password") or ""
+    with session_scope() as session:
+        u = session.query(User).filter(User.id == uid).first()
+        if u is None or u.is_deleted:
+            raise HTTPException(status_code=401, detail="账号不存在或已删除")
+        if not u.password_hash:
+            raise HTTPException(status_code=400, detail="该账号未启用密码登录（走 API key）")
+        if not verify_password(old_pw, u.password_hash):
+            raise HTTPException(status_code=400, detail="当前密码不正确")
+        err = password_strength_error(new_pw)
+        if err:
+            raise HTTPException(status_code=400, detail=f"新密码过弱：{err}")
+        u.password_hash = hash_password(new_pw)
+        log(session, u.tenant_id, u.id, "password_change", "user", u.id,
+            detail=u.username, result="ok")
+        session.commit()
+    return {"ok": True}
 
 
 @router.get("/dashboard")
@@ -1098,6 +1132,10 @@ def usage(payload: dict = Depends(_auth_header)):
 
 @router.get("/settings")
 def get_settings(payload: dict = Depends(_auth_header)):
+    # 受限代管模式：厂商（未进入实例的 vendor 角色）不可读/改全局配置
+    if payload.get("role") == "vendor" and not settings.vendor_full_access:
+        raise HTTPException(status_code=403,
+                            detail="受限代管模式：厂商不可访问系统设置")
     # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
     return {"vision_configured": bool(settings.vision_base_url),
             "vision_model": settings.vision_model,
@@ -1115,6 +1153,10 @@ def get_settings(payload: dict = Depends(_auth_header)):
 
 @router.put("/settings")
 def put_settings(body: dict, payload: dict = Depends(_auth_header)):
+    # 受限代管模式：厂商不可修改全局配置（防篡改 VLM/LLM 端点与密钥）
+    if payload.get("role") == "vendor" and not settings.vendor_full_access:
+        raise HTTPException(status_code=403,
+                            detail="受限代管模式：厂商不可修改系统设置")
     # M11：配置持久化——写 DB（upsert）并同步内存，重启后仍生效；
     # 仅处理白名单键（vision/llm/text/embedding/资质归集模式），其余 body 字段忽略
     save_settings(body)
@@ -1136,6 +1178,10 @@ def put_settings(body: dict, payload: dict = Depends(_auth_header)):
 @router.post("/settings/test")
 def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
     """Test VLM, LLM or Embedding connectivity. body: {"type": "vlm"|"llm"|"embedding"}"""
+    # 受限代管模式：厂商不可触发外部连接探测
+    if payload.get("role") == "vendor" and not settings.vendor_full_access:
+        raise HTTPException(status_code=403,
+                            detail="受限代管模式：厂商不可测试模型连接")
     import httpx
     test_type = body.get("type", "vlm")
     if test_type == "embedding":
@@ -1239,10 +1285,26 @@ def vendor_instances(payload: dict = Depends(_auth_header)):
         return rows
 
 
+@router.get("/vendor/mode")
+def vendor_mode(payload: dict = Depends(_auth_header)):
+    """厂商权限模式（前端据此切换「进入管理」vs「开通企业/查看目录」）。"""
+    _vendor_or_403(payload)
+    return {"vendor_full_access": settings.vendor_full_access}
+
+
 @router.get("/vendor/enter")
 def vendor_enter(tenant_id: int, payload: dict = Depends(_auth_header)):
-    """厂商进入客户实例：签发该租户视角的 JWT（厂商常驻可见）。"""
+    """厂商进入客户实例：签发该租户视角的 JWT（厂商常驻可见）。
+
+    仅全权模式（settings.vendor_full_access=true）可用；受限代管模式
+    （默认 false）下厂商不可进入实例全权操作，只能开通企业与查看文档目录。
+    """
     _vendor_or_403(payload)
+    if not settings.vendor_full_access:
+        raise HTTPException(
+            status_code=403,
+            detail="受限代管模式：厂商不可进入客户实例全权操作"
+                   "（如需恢复请在 .env 设 DOCSPACE_VENDOR_FULL_ACCESS=true）")
     with session_scope() as session:
         if session.query(Tenant).filter(Tenant.id == tenant_id).first() is None:
             raise HTTPException(status_code=404, detail="租户不存在")
@@ -1266,6 +1328,104 @@ def vendor_usage(payload: dict = Depends(_auth_header)):
             instances.append({"tenant_id": t.id, "name": t.name,
                               "mcp_calls": calls, "storage_bytes": storage})
         return {"instances": instances}
+
+
+# ---------- 受限代管模式（vendor_full_access=false，默认） ----------
+# 厂商仅可：①新建企业（租户）并开通其初始超管；②查看企业文档目录（元数据，
+# 无内容/下载/上传/详情）。客户域端点（/docs、/users 等）依赖 JWT tenant_id，
+# 厂商未进入实例天然 403（见 _tenant_or_403），此处不再逐点收窄。
+
+
+@router.post("/vendor/tenants")
+def vendor_create_tenant(body: dict, payload: dict = Depends(_auth_header)):
+    """新建企业（租户）并开通其初始超管（厂商唯一可创建的企业级账号；
+    企业内下属账号由企业超管自行管理，厂商不可创建）。两种模式均可使用。"""
+    _vendor_or_403(payload)
+    name = (body.get("name") or "").strip()
+    admin_username = (body.get("admin_username") or "").strip()
+    admin_password = body.get("admin_password") or ""
+    if not name:
+        raise HTTPException(status_code=400, detail="企业名称不能为空")
+    if not admin_username:
+        raise HTTPException(status_code=400, detail="初始超管用户名不能为空")
+    if not admin_password:
+        raise HTTPException(status_code=400, detail="须设置初始超管密码")
+    err = password_strength_error(admin_password)
+    if err:
+        raise HTTPException(status_code=400, detail=f"初始超管密码过弱：{err}")
+    from docspace.audit import log
+
+    with session_scope() as session:
+        if session.query(Tenant).filter(Tenant.name == name).first():
+            raise HTTPException(status_code=409, detail="企业名称已存在")
+        if session.query(User).filter(User.username == admin_username).first():
+            raise HTTPException(status_code=409, detail="用户名已存在")
+        t = Tenant(name=name)
+        session.add(t)
+        session.flush()
+        u = User(tenant_id=t.id, username=admin_username, role="admin",
+                 password_hash=hash_password(admin_password), status="active")
+        session.add(u)
+        session.flush()
+        log(session, t.id, payload.get("user_id"), "vendor_create_tenant",
+            "tenant", t.id, detail=f"{name} / 初始超管 {admin_username}", result="ok")
+        tid, tname, uid, uname = t.id, t.name, u.id, u.username
+        session.commit()
+    return {"tenant_id": tid, "name": tname,
+            "admin": {"id": uid, "username": uname}}
+
+
+@router.get("/vendor/tenants/{tenant_id}/departments")
+def vendor_list_departments(tenant_id: int, payload: dict = Depends(_auth_header)):
+    """查看企业部门目录（仅元数据：部门名/共享/资质库标记）。"""
+    _vendor_or_403(payload)
+    with session_scope() as session:
+        t = session.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if t is None:
+            raise HTTPException(status_code=404, detail="租户不存在")
+        rows = session.query(Department).filter(Department.tenant_id == tenant_id).all()
+    return [{"id": d.id, "name": d.name,
+             "is_shared": d.is_shared, "is_qualification": d.is_qualification}
+            for d in rows]
+
+
+@router.get("/vendor/tenants/{tenant_id}/docs")
+def vendor_list_docs(tenant_id: int, dept: str | None = None,
+                     page: int | None = None, page_size: int = 50,
+                     payload: dict = Depends(_auth_header)):
+    """查看企业文档目录：仅元数据（部门/路径/原名/格式/大小/状态）。
+
+    刻意不含：正文/预览（/view）、下载、图片资产与签名 URL、上传/删除——
+    厂商只能“看到空间里有什么”，不能看详情、不能取走内容。
+    """
+    _vendor_or_403(payload)
+    if page is not None and page < 1:
+        raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
+    page_size = max(1, min(page_size, 200))
+    with session_scope() as session:
+        t = session.query(Tenant).filter(Tenant.id == tenant_id).first()
+        if t is None:
+            raise HTTPException(status_code=404, detail="租户不存在")
+        q = session.query(Document).filter(Document.tenant_id == tenant_id)
+        dept_name = {d.id: d.name for d in session.query(Department)
+                     .filter(Department.tenant_id == tenant_id).all()}
+        if dept:
+            dep = session.query(Department).filter(
+                Department.tenant_id == tenant_id, Department.name == dept).first()
+            if dep is None:
+                raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
+            q = q.filter(Document.department_id == dep.id)
+        total = q.count()
+        if page is not None:
+            q = q.order_by(Document.id.desc())  # 新文档在前
+            q = q.offset((page - 1) * page_size).limit(page_size)
+        items = [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
+                  "original_name": d.original_name, "format": d.format,
+                  "size_bytes": d.size_bytes, "status": d.status,
+                  "updated_at": d.updated_at.isoformat()} for d in q.all()]
+    if page is None:
+        return items
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 # ---- 资质库（独立部门，权限零特例；admin/vendor/dept_admin 默认可见） ----

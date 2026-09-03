@@ -32,6 +32,22 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-v3"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
+    # 初始超管账号（scripts/init_db 首次建库、scripts/reset_admin 存量库迁移时使用）。
+    # 弱口令治理：默认口令已从公开文档中移除，统一收敛到本配置文件；
+    # 生产部署务必在 .env 中覆盖为部署专属强密码（勿使用代码默认值）。
+    seed_admin_username: str = "ry19"
+    seed_admin_password: str = "Tzdx*%!2023"
+    # 厂商（role=vendor）权限开关：
+    #   true  = 全权代管（现状）：可进入任意客户实例全权操作，MCP key 可用；
+    #   false = 受限代管模式（默认，更安全）：厂商只能新建企业并开通初始超管、
+    #           查看各企业文档目录（元数据，无内容/下载/上传），不可进入实例，
+    #           不提供 MCP（厂商 API key 一律失效）。
+    vendor_full_access: bool = False
+    # 初始厂商账号（scripts/init_db 建库 / scripts.reset_vendor 存量库迁移时使用）。
+    # 运营要求明文保存在配置文件中（本文件默认值 + .env 可覆盖），数据库仍只存
+    # argon2 哈希；请勿在公开渠道传播。
+    seed_vendor_username: str = "tzdx"
+    seed_vendor_password: str = "TzDx&**facai66"
     # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖
     public_base_url: str = "http://127.0.0.1:8000"
     # 改动 9 服务端上下文安全带：MCP 工具单次返回上限（默认即安全值，可配）

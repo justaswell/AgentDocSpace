@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Session
 
 from docspace.admin_auth import hash_password
+from docspace.config import settings
 from docspace.models import Department, Tenant, User, UserDepartment
 from docspace.security import generate_api_key, hash_api_key
 
@@ -30,10 +31,14 @@ def seed_demo(session: Session) -> dict:
         return key
 
     # D8：超管恒为全部门，不绑定 UserDepartment
-    admin_key = mk_user("admin", "admin", [], password="admin123")
+    # 超管账号密码收敛到配置文件（settings.seed_admin_*，env 可覆盖），不再硬编码
+    admin_key = mk_user(settings.seed_admin_username, "admin", [],
+                        password=settings.seed_admin_password)
     legal_key = mk_user("legal1", "user", [legal, shared], password="legal123")
     tech_key = mk_user("tech1", "user", [tech, shared], password="tech123")
-    vendor_key = mk_user("vendor_ops", "vendor", [], tenant_id=None, password="vendor123")
+    # 厂商账号收敛到配置文件（settings.seed_vendor_*，明文存配置，env 可覆盖）
+    vendor_key = mk_user(settings.seed_vendor_username, "vendor", [],
+                         tenant_id=None, password=settings.seed_vendor_password)
 
     session.commit()
     return {

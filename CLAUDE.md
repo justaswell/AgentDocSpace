@@ -40,7 +40,7 @@ python -m pytest
 python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
 ```
 
-前端：`cd web && npm run dev`（54931 端口，`/api` 代理到后端 54930）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。端口标准 54930 段：本机开发后端 54930 / 前端 54931，Docker 对外默认 `DOCSPACE_PORT=54930`。统一启动用 `bash scripts/dev_start.sh`。
+前端：`cd web && npm run dev`（54931 端口，`/api` 代理到后端 54930）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。端口标准 54930 段：本机开发后端 54930 / 前端 54931，Docker 对外默认 `DOCSPACE_PORT=54930`（只暴露 MCP + /assets），管理后台拆到 `DOCSPACE_ADMIN_PORT`（默认 `127.0.0.1:54932` → 容器 8081，nginx 双 server，勿把 /api 放回 MCP 端口）。统一启动用 `bash scripts/dev_start.sh`。
 
 系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换）。
 
@@ -57,7 +57,7 @@ Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 
 
 ### 多租户与权限（models.py / auth.py / services.py）
 - `Tenant → Department(is_shared) → Document`；`User`（role: vendor|admin|dept_admin|user）+ `UserDepartment` 多对多。
-- vendor 的 `tenant_id` 为 NULL = 跨租户全量可见；admin = 本租户全部部门（超管，不依赖 UserDepartment）；dept_admin = UserDepartment 指定部门 + 共享区；user = 所属部门 + 共享区（is_shared 部门）。
+- vendor 的 `tenant_id` 为 NULL = 跨租户；**权限由 `settings.vendor_full_access`（env `DOCSPACE_VENDOR_FULL_ACCESS`，默认 false）控制**：false=受限代管（仅 `/vendor/tenants` 开通企业+初始超管、`/vendor/tenants/{id}/departments|docs` 只读目录元数据；`/vendor/enter` 403；`resolve_api_key` 对 vendor 返回 None——**厂商不提供 MCP key**）；true=旧全权行为（可 enter 签发 vendor_admin token 全权代管、厂商 MCP key 可用）。admin = 本租户全部部门（超管，不依赖 UserDepartment）；dept_admin = UserDepartment 指定部门 + 共享区；user = 所属部门 + 共享区（is_shared 部门）。
 - M9 逻辑删除：`users.is_deleted`（与 status 停用正交）；已删账号 = 释放用户名（`{username}__deleted_{id}`）+ 吊销 key + 登录/`resolve_api_key`/列表全部过滤。**`resolve_api_key` 检查 status==active 且未删除**（停用/删除统一断 MCP）。
 - 管理后台登录仅限 admin / dept_admin / vendor（普通 user 403）；后台可见部门按角色收窄（admin/vendor_admin 全量，dept_admin 指定部门 + 共享区——docs 列表/上传/部门下拉/用户列表全链路）。
 - 所有 MCP 工具经 services 层 `_resolve_doc`/`_visible_departments` 做 路径 → 部门 → 可见性 校验，越权抛 PermissionError。**业务逻辑集中在 services.py**，mcp_server.py 的工具函数只是薄封装 + session_scope。
@@ -79,7 +79,7 @@ FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_
 
 ### 管理后台（admin.py / admin_auth.py / audit.py）
 - 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 仅存哈希（security.hash_api_key），生成时明文只返回一次。
-- vendor 需先「进入客户实例」才可访问客户 API，否则 403。
+- vendor 需先「进入客户实例」才可访问客户 API，否则 403（**仅全权模式 vendor_full_access=true**；默认受限代管下 enter 403，厂商走 `/vendor/tenants` 开通企业与 `/vendor/tenants/{id}/departments|docs` 只读目录，且不可访问 `/settings*`）。
 - AuditMiddleware 解析 JSON-RPC body 记录 tools/call 到 audit_logs，内存计数（约 30s 粒度）flush 到 usage_samples。
 
 ### 配置与数据库（config.py / db.py）

@@ -43,6 +43,25 @@ def test_nginx_proxies_api_and_mcp():
     assert "client_max_body_size 0" in text
 
 
+def test_nginx_splits_admin_console_from_mcp():
+    """方案甲：管理后台与 MCP 拆端口——公网 80 只代理 /mcp 与 /assets，
+    后台 SPA+/api 移到 8081（compose 默认仅绑宿主机回环）。"""
+    text = (DEPLOY / "nginx.conf").read_text(encoding="utf-8")
+    assert text.count("server {") == 2
+    # 公网（容器内 80）server：有 MCP，无 /api 代理，其余路径 404
+    mcp_server = text[text.index("server {"):text.index("server {", text.index("server {") + 1)]
+    assert "listen 80" in mcp_server
+    assert "location /mcp" in mcp_server
+    assert "location /assets/" in mcp_server
+    assert "location /api/" not in mcp_server
+    assert "return 404" in mcp_server
+    # 管理后台 server（8081）：SPA + /api + 图片预览
+    admin_server = text[text.index("listen 8081"):]
+    assert "location /api/" in admin_server
+    assert "try_files" in admin_server
+    assert "location /assets/" in admin_server
+
+
 def test_entrypoint_runs_upgrade_and_uvicorn():
     text = (DEPLOY / "entrypoint.sh").read_text(encoding="utf-8")
     assert "scripts.upgrade" in text

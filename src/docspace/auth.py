@@ -1,6 +1,7 @@
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from docspace.config import settings
 from docspace.db import session_scope
 from docspace.models import Department, User, UserDepartment
 from docspace.security import hash_api_key
@@ -28,6 +29,11 @@ def resolve_api_key(api_key: str) -> UserContext | None:
             return None
         # D7（M9）：停用或逻辑删除统一断 MCP 通道（修复停用不断 key 漏洞）
         if user.status != "active" or user.is_deleted:
+            return None
+        # 厂商不提供 MCP：受限代管模式（vendor_full_access=false，默认）下，
+        # 厂商 key 一律失效——避免厂商 key 绕过「只能看目录、不能看内容」的限制。
+        # 全权模式（vendor_full_access=true）下保留厂商跨租户 MCP（现状兼容）。
+        if user.role == "vendor" and not settings.vendor_full_access:
             return None
         if user.role == "vendor":
             dept_ids: list[int] | None = None

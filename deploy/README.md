@@ -10,17 +10,33 @@ cp .env.example .env        # 修改所有 CHANGE_ME 强密码
 docker compose up -d --build
 ```
 
-- 管理后台：`http://<服务器>:54930`（登录见初始化）
-- MCP 端点：`http://<服务器>:54930/mcp`（Bearer API key）
-- MinIO 控制台：`http://<服务器>:9001`
+- **管理后台**：`http://127.0.0.1:54932`（默认仅绑宿主机回环；远程用 `ssh -L 54932:127.0.0.1:54932 <服务器>` 后开 `http://localhost:54932`）。初始账号见 `.env` 的 `DOCSPACE_SEED_ADMIN_USERNAME`，默认 `ry19`；密码只存配置文件，不回显
+- **MCP 端点**：`http://<服务器>:54930/mcp`（Bearer API key；**对外仅此端口 + 资源通道**，管理后台已拆到独立端口，不再同端口暴露）
+- MinIO 控制台：`http://<服务器>:9001`（容器内网）
+
+> 安全说明：54930 端口（`DOCSPACE_PORT`）只代理 `/mcp` 与 `/assets/`，不含管理后台 `/api`；
+> 管理后台在 54932（`DOCSPACE_ADMIN_PORT`，默认 `127.0.0.1`）。确需公网直连后台时，
+> 将 `DOCSPACE_ADMIN_PORT` 改为 `0.0.0.0:54932`，并到 `deploy/nginx.conf` 管理后台 server 配置 IP 白名单。
 
 ## 初始化
 
 ```bash
-docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据（打印 API key 与初始账号密码）
+docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据（打印 API key 与初始超管用户名；密码见 .env，不回显）
 ```
 
 > 生产环境建议自行建库与账号，演示数据仅用于验证。
+
+## 弱口令治理（存量库迁移）
+
+旧版初始账号 `admin` / `vendor_ops` 曾公开在文档中，已被外部撞库利用过；升级后存量库需执行：
+
+```bash
+docker compose exec docspace python -m scripts.reset_admin    # admin → ry19 + 重置密码（幂等）
+docker compose exec docspace python -m scripts.reset_vendor   # vendor_ops → tzdx + 重置密码（幂等）
+```
+
+> 初始账号均为配置驱动：超管见 `DOCSPACE_SEED_ADMIN_*`（默认 `ry19`），厂商见
+> `DOCSPACE_SEED_VENDOR_*`（默认 `tzdx`，明文存配置便于找回；DB 只存哈希）。
 
 ## 备份 / 恢复 / 升级
 
@@ -37,10 +53,11 @@ docker compose exec docspace python -m scripts.upgrade
 
 ## 端口
 
-| 端口 | 服务 |
-|---|---|
-| 54930（可改 `DOCSPACE_PORT`） | 管理后台 + MCP |
-| 9001 | MinIO 控制台 |
+| 端口 | 服务 | 暴露面 |
+|---|---|---|
+| 54930（可改 `DOCSPACE_PORT`） | MCP 端点 + `/assets` 资源通道 | **公网**（agent 连接） |
+| 54932（可改 `DOCSPACE_ADMIN_PORT`） | 管理后台（SPA + `/api`） | 默认仅宿主机回环 |
+| 9001 | MinIO 控制台 | 容器内网（未对外发布） |
 
 ## agent 接入
 

@@ -62,6 +62,7 @@
           <div class="header-right">
             <span class="ds-pill" :class="rolePillClass">{{ roleText }}</span>
             <span class="user-name">{{ user?.username }}</span>
+            <el-button v-if="canChangePassword" size="small" @click="openPw">修改密码</el-button>
             <el-button size="small" @click="logout">退出</el-button>
           </div>
         </header>
@@ -71,18 +72,79 @@
         </main>
       </div>
     </div>
+
+    <!-- 修改密码（后台登录账号自助改密；普通 user 不可登录后台，无此入口） -->
+    <el-dialog v-model="pwVisible" title="修改密码" width="440px">
+      <el-form label-width="96px">
+        <el-form-item label="当前密码" required>
+          <el-input v-model="pw.old" type="password" show-password
+                    placeholder="输入当前登录密码" />
+        </el-form-item>
+        <el-form-item label="新密码" required>
+          <el-input v-model="pw.next" type="password" show-password
+                    placeholder="≥10 位，含字母与数字，勿用常见弱口令" />
+        </el-form-item>
+        <el-form-item label="确认新密码" required>
+          <el-input v-model="pw.next2" type="password" show-password
+                    placeholder="再次输入新密码" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pwVisible = false">取消</el-button>
+        <el-button type="primary" :loading="pwSaving" @click="submitPw">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import api from '../api'
 
 const router = useRouter()
 const route = useRoute()
 const user = JSON.parse(localStorage.getItem('docspace_user') || '{}')
 const isVendor = computed(() => user?.role === 'vendor')
 const isVendorView = computed(() => isVendor.value)
+
+// 改密入口：后台登录角色（普通 user 不可登录后台，天然用不到）
+const canChangePassword = computed(() =>
+  ['admin', 'vendor', 'dept_admin', 'vendor_admin'].includes(user?.role))
+const pwVisible = ref(false)
+const pwSaving = ref(false)
+const pw = ref({ old: '', next: '', next2: '' })
+
+function openPw() {
+  pw.value = { old: '', next: '', next2: '' }
+  pwVisible.value = true
+}
+
+async function submitPw() {
+  if (!pw.value.old || !pw.value.next) {
+    ElMessage.warning('请填写当前密码与新密码')
+    return
+  }
+  if (pw.value.next !== pw.value.next2) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  pwSaving.value = true
+  try {
+    await api.post('/password', {
+      old_password: pw.value.old,
+      new_password: pw.value.next,
+    })
+    pwVisible.value = false
+    ElMessage.success('密码已修改，请重新登录')
+    logout()
+  } catch {
+    // 具体错误（当前密码不正确 / 新密码过弱等）已由 api 拦截器提示
+  } finally {
+    pwSaving.value = false
+  }
+}
 
 const bizItems = [
   { to: '/dashboard', label: '工作台', icon: '▦' },

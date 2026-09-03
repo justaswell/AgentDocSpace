@@ -32,7 +32,7 @@ AIGC:
 | admin（超管） | 租户内全部部门；可登录管理后台 |
 | dept_admin（部门管理员） | 指定部门（可多个）+ 共享区；可登录管理后台，可见范围全链路收窄 |
 | user（普通用户） | 所属唯一部门 + 共享区；**不可登录后台**（登录返回 403，走 MCP） |
-| vendor（厂商） | 跨租户；需先「进入客户实例」才能访问客户 API |
+| vendor（厂商） | 跨租户；权限由 `DOCSPACE_VENDOR_FULL_ACCESS` 控制——默认**受限代管**（仅开通企业 + 查看文档目录，不提供 MCP key，不可进入实例）；设为 `true` 恢复旧行为（进入客户实例全权代管） |
 
 - 共享区（is_shared 部门）对所有用户自动可见
 - 停用/删除用户：立即吊销 API key、断开 MCP 通道；逻辑删除后用户名可重建
@@ -49,7 +49,7 @@ AIGC:
 | Q&A | 问答对库与命中统计 |
 | 审计 | MCP 调用与后台操作留痕，按操作筛选 |
 | 用量 | 调用计数 + 带宽采样 + 按部门存储柱状 |
-| 厂商 | 客户实例列表、进入实例切换 token |
+| 厂商 | 客户实例列表；受限模式下新建企业并开通初始超管 + 查看企业文档目录（只读元数据），全权模式下进入实例切换 token |
 
 ### 1.3 agent 接入（MCP）
 
@@ -82,7 +82,7 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 | `get_images` | 获取文档原始图片资源清单（图片文档直取原文件，PDF/OOXML 提取内嵌图），每张图带短时效访问 URL |
 | `collect_qualifications` | 可见部门文档图片逐张视觉判断，归集结构化资质清单（同名称+机构跨文档去重） |
 
-权限模型：所有工具经服务层做 路径 → 部门 → 可见性 校验，越权抛错；vendor 全租户可见，其余角色按部门收窄。
+权限模型：所有工具经服务层做 路径 → 部门 → 可见性 校验，越权抛错；vendor 跨租户全量可见**仅在 `DOCSPACE_VENDOR_FULL_ACCESS=true` 时生效**（默认受限代管下厂商不提供 MCP key），其余角色按部门收窄。
 
 ### 1.4 llmwiki 知识库（写回工作流）
 
@@ -172,7 +172,7 @@ bash scripts/dev_start.sh status     # 查看状态
 
 ```bash
 pip install -r requirements.txt
-PYTHONPATH=src python -m scripts.init_db    # 建表 + 演示数据（打印 API key 与初始账号，明文只显示一次）
+PYTHONPATH=src python -m scripts.init_db    # 建表 + 演示数据（打印 API key 与初始超管用户名；密码见 .env，不回显）
 PYTHONPATH=src python -m scripts.upload_doc --tenant 演示客户 --dept 技术部 --path 项目/方案.md --file ./方案.md
 
 PYTHONPATH=src uvicorn docspace.main:app --port 54930  # 启动后端（MCP + 后台 API；调试环境固定 54930，见 2.0 版本表）
@@ -189,22 +189,26 @@ cp .env.example .env        # 修改所有 CHANGE_ME_STRONG 强密码（必填�
 docker compose up -d --build
 ```
 
-- 管理后台：`http://<服务器>:54930`（端口可用 `DOCSPACE_PORT` 修改）
-- MCP 端点：`http://<服务器>:54930/mcp`（Bearer API key）
+- **MCP 端点**：`http://<服务器>:54930/mcp`（Bearer API key；54930 对外只暴露 MCP + `/assets`）
+- **管理后台**：`http://127.0.0.1:54932`（默认仅绑宿主机回环；远程用 `ssh -L 54932:127.0.0.1:54932 <服务器>` 后访问 `http://localhost:54932`；确需公网直连改 `DOCSPACE_ADMIN_PORT=0.0.0.0:54932` 并配 nginx IP 白名单）
 - MinIO 控制台：`http://<服务器>:9001`
 
+> **安全说明（弱口令治理）**：管理后台与 MCP 已拆到不同端口——后台不再与 MCP 同端口暴露公网。
 > **重要**：部署后务必在 `deploy/.env` 中将 `DOCSPACE_PUBLIC_BASE_URL` 设置为服务器对外可访问的地址（如 `http://your-server-ip:54930`）。
 > 图片签名 URL 从该地址生成，默认 `127.0.0.1` 会导致客户端获取不到图片。
 
 首次初始化（容器内）：
 
 ```bash
-docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据（打印 API key 与初始账号）
+docker compose exec docspace python -m scripts.init_db   # 建表 + 演示数据（打印 API key 与初始超管用户名）
 ```
 
 > 生产建议自行建库与账号，演示数据仅用于验证。
+> 初始账号配置驱动：超管 `DOCSPACE_SEED_ADMIN_USERNAME/PASSWORD`（默认 `ry19`），厂商 `DOCSPACE_SEED_VENDOR_USERNAME/PASSWORD`（默认 `tzdx`，明文存配置便于找回）；数据库只存 argon2 哈希。
+> 存量库若仍是旧版弱口令账号（`admin` / `vendor_ops`），执行 `python -m scripts.reset_admin` / `python -m scripts.reset_vendor` 改名 + 重置密码（幂等）。
+> 后台登录账号可在右上角自助「修改密码」。
 
-**内部结构**（了解即可）：多阶段镜像（node 构建前端 → python 后端 + nginx）；nginx 同时托管前端静态文件并反代 `/api/`（不限请求体大小，支持文件夹批量上传）与 `/mcp`（长连接）。启动时 entrypoint 自动等 MySQL 就绪 → 执行 `scripts.upgrade`（幂等建表/补列）→ 起 uvicorn + nginx，**镜像升级后重启容器即完成数据库升级**。数据落在三个命名卷（mysql_data / minio_data / views_data），重装容器不丢数据。
+**内部结构**（了解即可）：多阶段镜像（node 构建前端 → python 后端 + nginx）；容器内 nginx 双 server——公网 80 只代理 `/mcp`（长连接）与 `/assets/`，管理后台 SPA + `/api/`（不限请求体大小，支持文件夹批量上传）在 8081，由 compose 映射到宿主机回环 54932。启动时 entrypoint 自动等 MySQL 就绪 → 执行 `scripts.upgrade`（幂等建表/补列）→ 起 uvicorn + nginx，**镜像升级后重启容器即完成数据库升级**。数据落在三个命名卷（mysql_data / minio_data / views_data），重装容器不丢数据。
 
 
 ### 2.3 云服务器已有部署的增量更新

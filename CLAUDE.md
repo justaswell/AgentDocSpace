@@ -44,6 +44,17 @@ python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
 
 系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换）。
 
+## 稳定版本与回滚（勿删）
+
+**当前稳定基线：tag `stable-2026-09-11` = commit `5cfede5`（2026-09-11，schema `m18`）。** 后续开发若改崩，按 `docs/稳定版本记录.md` 还原：
+
+```bash
+python -m scripts.backup                  # 先备份数据库/MinIO/.env（回滚不可逆）
+git reset --hard stable-2026-09-11        # 代码回到稳定版（不动 .env/.views/等被忽略文件）
+```
+
+注意：`scripts/upgrade.py` 只有上行迁移（无回退），库升级后无法随代码一起回退，只能靠备份恢复——动手前先备份。每确认一版稳定后打新 tag `stable-YYYY-MM-DD` 并同步更新 `docs/稳定版本记录.md` 与本小节。
+
 ## 架构
 
 ### 请求链路与中间件顺序（main.py）

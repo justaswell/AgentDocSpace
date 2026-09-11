@@ -11,8 +11,18 @@ __pycache__/
 .reasonix/
 
 # 前端
-web/node_modules/
+node_modules/
 web/dist/
+
+# 生成物 / 临时文件（本地保留，不入库）
+# AIGC 生成的设计稿（仅作视觉参照，无代码引用）
+image_generated/
+# 第三方原始 skill 包（已适配进 web/public/docspace-llmwiki-skill/）
+topic-knowledge-base-llm-wiki.zip
+# scripts/backup.py 默认输出；备份含 .env 副本，严禁入库
+backups/
+*.log
+*.sqlite3
 
 # macOS
 .DS_Store

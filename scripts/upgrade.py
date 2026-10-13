@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m18"
+CURRENT_VERSION = "m19"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:
@@ -129,6 +129,9 @@ def upgrade_engine(engine: Engine | None = None) -> str:
         conn.execute(text(
             "CREATE TABLE IF NOT EXISTS schema_versions ("
             "version VARCHAR(20) PRIMARY KEY, upgraded_at DATETIME DEFAULT CURRENT_TIMESTAMP)"))
+    from docspace.credentials import rotate_legacy_keys
+    rotate_legacy_keys(engine)
+    with engine.begin() as conn:
         exists = conn.execute(
             text("SELECT COUNT(*) FROM schema_versions WHERE version=:v"),
             {"v": CURRENT_VERSION}).scalar()

@@ -2,6 +2,8 @@
 import logging
 from dataclasses import dataclass
 
+from docspace import formats
+
 _logger = logging.getLogger("docspace.qualification")
 
 # 无自然页的格式（Word/Excel）按行数分页；PDF/PPT 用自身页结构
@@ -69,15 +71,14 @@ def _image(fmt: str, data: bytes, transcribe=None) -> Extraction | None:
     return image.extract(fmt, data, transcribe)
 
 
+# 分发表由 formats.py 的格式清单生成（清单唯一出处，避免两处手工维护漂移）：
+# pdf→pdfplumber；docx/pptx/xlsx→各自解析器；doc/ppt/xls→LibreOffice 转换后同源解析；
+# 位图 + svg→图片链路（svg 先转位图再 OCR，见 pipeline/image.py）。
 _HANDLERS = {
-    "pdf": _pdf,
+    **{f: _pdf for f in formats.PDF},
     "docx": _word,
     "pptx": _ppt,
     "xlsx": _excel,
-    "doc": _libreoffice,
-    "ppt": _libreoffice,
-    "xls": _libreoffice,
-    # M10 D3 图片文档：VLM 转述（transcribe 回调由 services 注入）
-    "png": _image, "jpg": _image, "jpeg": _image,
-    "webp": _image, "gif": _image, "bmp": _image, "tiff": _image,
+    **{f: _libreoffice for f in formats.LEGACY},
+    **{f: _image for f in formats.IMAGE_DOC},
 }

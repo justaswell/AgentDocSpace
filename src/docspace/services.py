@@ -7,12 +7,14 @@ from sqlalchemy.orm import Session
 
 _logger = logging.getLogger("docspace.qualification")
 
+from docspace import formats
 from docspace.auth import UserContext, can_access
 from docspace.config import settings
 from docspace.models import Department, Document, DocumentAsset, ReadableView
 from docspace.storage import get_storage
 
-TEXT_FORMATS = {"txt", "md"}
+# 格式清单统一放 docspace/formats.py（唯一出处）；这里保留旧名以兼容既有引用
+TEXT_FORMATS = formats.NATIVE_TEXT
 PAGE_LINES = 100
 
 
@@ -57,8 +59,19 @@ def _resolve_doc(session: Session, user: UserContext, path: str) -> Document:
 def ingest_document(session: Session, tenant_id: int, department_id: int,
                     path: str, original_name: str, data: bytes) -> Document:
     """上传文档。R3 起无阈值判定：图片文档/内嵌图走本地 RapidOCR（免费秒级），
-    全自动就绪；深度解析（VLM）为手动按需链路。"""
-    fmt = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    全自动就绪；深度解析（VLM）为手动按需链路。
+
+    格式白名单（清单 2026-09）：不支持的格式直接抛 ValueError，**不落库、不写对象
+    存储**。历史上任意文件都会被收下、写进对象存储并永远停在 pending，用户只看到
+    「一直没就绪」而看不到原因。
+    """
+    fmt = formats.of(path)
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise ValueError(f"文件过大，单文件上限 {settings.max_upload_mb}MB")
+    if fmt not in formats.UPLOADABLE:
+        raise ValueError(
+            f"不支持的格式：{('.' + fmt) if fmt else '（无扩展名）'}；"
+            f"支持 {formats.supported_hint()}")
     doc = Document(
         tenant_id=tenant_id,
         department_id=department_id,
@@ -120,6 +133,13 @@ def _ingest_pipeline_text(session: Session, doc: Document, fmt: str, data: bytes
     if fmt in _IMAGE_FORMATS:
         result = extract(fmt, data)  # pipeline.image：RapidOCR 本地识别
         if result is None:
+            if fmt in formats.NEEDS_RASTER:
+                # 矢量文档：转位图失败 → failed（原文件仍保留可下载），
+                # 与「OCR 依赖缺失」的 pending 降级区分开
+                doc.status = "failed"
+                _logger.warning("[入库] doc=%s 矢量图(%s)转位图失败 → failed（原文件已保留）",
+                                doc.id, fmt)
+                return
             doc.status = "pending"  # OCR 依赖缺失/识别失败 → pending（D8 降级），原文件保留
             return
         _write_view(session, doc, [(p.page, p.text) for p in result.pages],
@@ -130,6 +150,13 @@ def _ingest_pipeline_text(session: Session, doc: Document, fmt: str, data: bytes
         return
     result = extract(fmt, data)
     if result is None:
+        if fmt in formats.NEEDS_RASTER:
+            # 矢量文档转位图失败：判 failed（原文件仍在对象存储，可正常下载）——
+            # 与「解析器缺失」区分开，否则用户只看到永远 pending 且无从判断原因
+            doc.status = "failed"
+            _logger.warning("[入库] doc=%s 矢量图(%s)转位图失败 → failed（原文件已保留）",
+                            doc.id, fmt)
+            return
         doc.status = "pending"  # 格式不受支持或解析失败；原文件保留
         return
     pages = [(p.page, p.text) for p in result.pages]
@@ -142,16 +169,43 @@ def _ingest_pipeline_text(session: Session, doc: Document, fmt: str, data: bytes
     doc.status = "ready"
 
 
+def _rasterize_asset(f: str, img: bytes) -> tuple[str, bytes] | None:
+    """资产入库前统一处理矢量图：svg/emf/wmf → PNG（原尺寸）。
+
+    为什么必须转：矢量图（尤其 svg）可能携带脚本，浏览器会当网页执行；一旦通过
+    /assets/ 签名链接被直接打开就变成同源 XSS。转成位图后浏览器只当图片渲染。
+    转换失败返回 None → 调用方丢弃该图（清单 2026-09：转失败就丢弃）。
+    """
+    if f not in formats.NEEDS_RASTER:
+        return f, img
+    from docspace.pipeline.vector import to_png
+
+    png = to_png(f, img)
+    if png is None:
+        return None
+    return "png", png
+
+
 def _register_assets(session: Session, doc: Document,
                      images: list[tuple[int, str, bytes]]) -> None:
     """登记图片资产（M10）：字节写入对象存储 assets/{doc_id}/{index:04d}.{ext} +
-    DocumentAsset 元数据。仅登记尚不存在的 index（幂等；extract_images 重建时全量覆盖）。"""
+    DocumentAsset 元数据。仅登记尚不存在的 index（幂等；extract_images 重建时全量覆盖）。
+
+    矢量图（svg/emf/wmf）在此统一转位图后落库——这是资产入库的唯一收敛点，
+    上游 7 个调用点无需各自处理。
+    """
     storage = get_storage()
     existing = {a.index for a in session.query(DocumentAsset)
                 .filter(DocumentAsset.document_id == doc.id).all()}
     for i, (page, f, img) in enumerate(images, 1):
         if i in existing:
             continue
+        prepared = _rasterize_asset(f, img)
+        if prepared is None:
+            _logger.warning("[资产] doc=%s index=%s 矢量图(%s)转位图失败 → 丢弃该图",
+                            doc.id, i, f)
+            continue
+        f, img = prepared
         storage.put(doc.tenant_id, f"assets/{doc.id}/{i:04d}.{f}", img)
         session.add(DocumentAsset(
             tenant_id=doc.tenant_id, document_id=doc.id, page=page, index=i,
@@ -392,15 +446,20 @@ def write_doc(session: Session, user: UserContext, department: str,
 
 
 # ---- M8 原图提取 ----
-# M10 D3：图片格式文档全量 7 种（png/jpg/jpeg/webp/gif/bmp/tiff）直取 + VLM 转述
-_IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
+# 格式清单见 docspace/formats.py（唯一出处）；此处保留旧名以兼容既有引用
+_IMAGE_FORMATS = formats.IMAGE_DOC
 MAX_ASSETS = 100          # 单文档提取上限（张），超限截断并标注
 MAX_ASSET_BYTES = 50 * 1024 * 1024  # 单文档提取总字节上限
 _IMAGE_MIME = {
     "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
     "webp": "image/webp", "gif": "image/gif", "bmp": "image/bmp",
-    "tiff": "image/tiff", "svg": "image/svg+xml",
-    "emf": "image/emf", "wmf": "image/wmf",  # 矢量图直通存储，展示兼容留待阶段 B
+    "tiff": "image/tiff", "tif": "image/tiff",
+    "svg": "image/svg+xml",
+    "emf": "image/emf", "wmf": "image/wmf",
+    # 上面三种矢量：本表只用于「判断这个内嵌资源是不是图」（_extract_ooxml_images
+    # 靠它过滤 media 目录），**不再用于对外直出**——矢量一律经
+    # pipeline/vector.to_png 转成位图后才落资产（见 _rasterize_asset），
+    # /assets/ 也只服务位图白名单。
 }
 _OOXML_MEDIA = {"docx": "word/media/", "pptx": "ppt/media/", "xlsx": "xl/media/"}
 
@@ -571,8 +630,18 @@ def transcribe_document(session: Session, doc: Document) -> bool:
     if doc.format in _IMAGE_FORMATS:
         raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
         mime = _IMAGE_MIME.get(doc.format, f"image/{doc.format}")
+        vlm_bytes = raw
+        if doc.format in formats.NEEDS_RASTER:
+            # 矢量文档：VLM 端点不接受 svg，先按原尺寸转位图；转不出保持原状态
+            from docspace.pipeline.vector import to_png
+
+            png = to_png(doc.format, raw)
+            if png is None:
+                _logger.warning("[转述] doc=%s 矢量图转位图失败 → 保持原状态", doc.id)
+                return False
+            vlm_bytes, mime = png, "image/png"
         try:
-            text = transcribe_image(session, doc, raw, mime, page=1)
+            text = transcribe_image(session, doc, vlm_bytes, mime, page=1)
         except Exception as e:
             _logger.warning("[转述] doc=%s 图片VLM转述失败: %s", doc.id, e, exc_info=True)
             return False
@@ -668,6 +737,11 @@ def extract_images(session: Session, user: UserContext, path: str) -> dict:
         if len(kept) >= MAX_ASSETS or total + len(img) > MAX_ASSET_BYTES:
             truncated = True
             break
+        prepared = _rasterize_asset(f, img)   # 矢量图 → PNG（转失败则丢弃该图）
+        if prepared is None:
+            _logger.warning("[资产] doc=%s 矢量图(%s)转位图失败 → 丢弃该图", doc.id, f)
+            continue
+        f, img = prepared
         kept.append((page, f, img))
         total += len(img)
     # 重建：删旧资产（元数据行 + 对象存储文件）

@@ -432,11 +432,14 @@ const uploading = ref(false)
 const progress = ref(0)
 // 与后端 TEXT_FORMATS + pipeline._HANDLERS 一致；M10 起图片格式（png/jpg 等）
 // 上传即 VLM 转述，属"能解析"——支持上传
+// 与后端 docspace/formats.py 的 UPLOADABLE 对齐（后端是权威校验，这里只做上传前提示）
 const SUPPORTED = new Set(['txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'xls',
-                           'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'])
+                           'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif', 'svg'])
 
 // ---- M10 文档图片预览 ----
-const IMAGE_DOC_FORMATS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff'])
+// 图片文档判定（与后端 formats.IMAGE_DOC 对齐；svg 是矢量文档，后端入库时已转成
+// PNG 资产，前端仍按「图片文档」渲染：大图预览 + 识别文字）
+const IMAGE_DOC_FORMATS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'tif', 'svg'])
 const previewVisible = ref(false)
 const previewTitle = ref('')
 const previewLoading = ref(false)

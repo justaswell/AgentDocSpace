@@ -109,12 +109,18 @@ def test_ingest_supported_format(keys, rel_path, full_path, data_factory):
         assert result["source_type"] == "extracted"
 
 
-def test_ingest_unknown_format_pending(keys):
+def test_ingest_unknown_format_rejected(keys):
+    """清单 2026-09：不支持的格式在上传入口**直接拒绝**。
+
+    原行为是「收下 + 写对象存储 + 永远停在 pending」，用户只看到一直没就绪、
+    不知道原因；现改为抛 ValueError（由上传接口转成该文件的 error 条目）。
+    """
+    from docspace.models import Document
+
     with session_scope() as session:
         tech = session.query(Department).filter(Department.name == "技术部").first()
-        doc = ingest_document(session, keys["tenant_id"], tech.id, "weird.xyz",
-                              "weird.xyz", b"data")
-        assert doc.status == "pending"
-        result = read_doc(session, resolve_api_key(keys["tech_key"]), "技术部/weird.xyz")
-        assert result["content"] == ""
-        assert "note" in result
+        with pytest.raises(ValueError, match="不支持的格式"):
+            ingest_document(session, keys["tenant_id"], tech.id, "weird.xyz",
+                            "weird.xyz", b"data")
+        # 拒绝要彻底：不落库（对象存储同理，写入发生在白名单校验之后）
+        assert session.query(Document).filter(Document.path == "weird.xyz").count() == 0

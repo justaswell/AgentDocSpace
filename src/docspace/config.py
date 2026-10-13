@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +12,9 @@ class Settings(BaseSettings):
     minio_access_key: str = "docspace"
     minio_secret_key: str = "docspace123"
     minio_secure: bool = False
+    # 共享测试桶：配置后用前缀/t{tenant_id}/ 隔离；留空沿用每租户独立桶。
+    minio_bucket: str = ""
+    minio_key_prefix: str = ""
     use_local_storage: bool = False
     local_storage_dir: str = ".local_storage"
     views_dir: str = ".views"
@@ -32,6 +36,13 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-v3"
     # 管理后台 JWT 签名密钥（生产必须通过环境变量覆盖）
     admin_secret: str = "docspace-dev-secret-change-me"
+    # Fernet 主密钥，仅由 .env / 部署密钥注入，不能丢失或随重启更换。
+    credential_encryption_key: str = ""
+    account_registration_enabled: bool = False
+    account_tenant_id: int | None = None
+    account_port: int = 54933
+    account_public_url: str = "http://127.0.0.1:54933"
+    mcp_public_url: str = "http://127.0.0.1:54930/mcp"
     # 初始超管账号（scripts/init_db 首次建库、scripts/reset_admin 存量库迁移时使用）。
     # 弱口令治理：默认口令已从公开文档中移除，统一收敛到本配置文件；
     # 生产部署务必在 .env 中覆盖为部署专属强密码（勿使用代码默认值）。
@@ -54,6 +65,16 @@ class Settings(BaseSettings):
     max_read_lines: int = 1000       # read 单次硬上限（显式传大 limit 同样受约束）
     max_search_results: int = 50     # search 命中硬上限
     max_return_bytes: int = 524288   # 返回体积兜底（超长字段截断，防超长单行/异常大页）
+    # 上传体积上限（MB）：文档本体此前无任何限制（全量读进内存），
+    # 与图片资产的 100 张/50MB 上限不对称，云上易被大文件打爆内存。
+    max_upload_mb: int = Field(default=50, gt=0)
+    # 全局定时任务开关（QA 定时清理）。用量落库、配置重载和归集心跳是
+    # 每进程能力，始终运行，避免副本漏记用量或无法同步配置。
+    # 单容器单进程（deploy/entrypoint.sh 使用 --workers 1）时保持 True；
+    # 若将来横向扩容为多副本，务必只在一个副本上置 True，其余置 False——
+    # 否则每个副本都会各跑一份定时任务（历史上 --workers 2 就会导致
+    # QA 清理重复执行）。
+    background_jobs: bool = True
     # Qualification recheck mode for multi-asset pages:
     #   ocr  - re-OCR each asset image individually, then LLM judge per image (default, cost-saving)
     #   vlm  - use VLM to judge each asset image directly (accurate but expensive)

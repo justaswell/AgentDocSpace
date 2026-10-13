@@ -21,7 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 基础设施（MySQL + MinIO；本机无 Docker 时也可用已有 MySQL/MinIO，见 .env）
 docker compose up -d
 
-# 建表 + 演示数据（打印 API key，明文只显示一次）
+# 建表 + 演示数据（打印已加密保存的 API key，可在管理后台再次查看）
 python -m scripts.init_db
 
 # 启动 MCP 服务（包未安装，需 PYTHONPATH=src；scripts/* 内部已自行加 src 到 sys.path）
@@ -42,7 +42,9 @@ python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
 
 前端：`cd web && npm run dev`（54931 端口，`/api` 代理到后端 54930）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。端口标准 54930 段：本机开发后端 54930 / 前端 54931，Docker 对外默认 `DOCSPACE_PORT=54930`（只暴露 MCP + /assets），管理后台拆到 `DOCSPACE_ADMIN_PORT`（默认 `127.0.0.1:54932` → 容器 8081，nginx 双 server，勿把 /api 放回 MCP 端口）。统一启动用 `bash scripts/dev_start.sh`。
 
-系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换）。
+系统依赖（M2/M3 引入，需 apt 安装）：`ripgrep`（search 用）、`poppler-utils`（pdftoppm 渲染 PDF 页给 describe）、LibreOffice（老格式 doc/ppt/xls 转换 + emf/wmf 转位图）、`libcairo2`（可选：svg 原尺寸转 PNG 的 cairosvg 后端，缺失自动退回 LibreOffice）。
+
+存量矢量资产迁移：`python -m scripts.rasterize_assets --dry-run`（先看清单）→ `python -m scripts.rasterize_assets`（执行）。
 
 ## 稳定版本与回滚（勿删）
 
@@ -79,7 +81,17 @@ Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 
 - 视图文件行号 == 内容行号（0-based，页间连续写入）；rg 行号 1-based，反查须转 0-based。
 
 ### 归一化管线（pipeline/）
-`extract(fmt, data)` 按格式分发：txt/md 原生直通；pdf/docx/pptx/xlsx 直接解析；doc/ppt/xls 经 LibreOffice 无头转换（必须显式 `-env:UserInstallation=<可写目录>`，否则 HOME 只读时失败）后走同源解析器。产出 Page 列表 → 写入视图文件 + ReadableView（source_type: native_text|extracted，confidence）。解析失败 → 文档保持 pending/failed，原文件保留。
+**格式清单唯一出处 `src/docspace/formats.py`**（历史上散在 6 处并已实际漂移：`.tif` 一处认一处不认 → 上传后永远 pending）。`extract(fmt, data)` 按格式分发：txt/md 原生直通（不进管线）；pdf/docx/pptx/xlsx 直接解析；doc/ppt/xls 经 LibreOffice 无头转换（必须显式 `-env:UserInstallation=<可写目录>`，否则 HOME 只读时失败）后走同源解析器；位图 + svg 走图片链路（`pipeline/image.py`，svg 先转位图再 OCR）。产出 Page 列表 → 写入视图文件 + ReadableView（source_type: native_text|extracted|ocr|vision，confidence）。解析失败 → 文档保持 pending/failed，原文件保留。
+
+**上传校验**：`services.ingest_document` 入口按 `formats.UPLOADABLE` 白名单拒绝不支持的格式（抛 ValueError，**不落库、不写对象存储**，由上传接口转成该文件的 error 条目）；体积上限 `settings.max_upload_mb`（env `DOCSPACE_MAX_UPLOAD_MB`，默认 50MB，超限该文件返回 error）。
+
+### 矢量图 → 位图（pipeline/vector.py，安全关键）
+- 背景：svg 是文本式矢量图，浏览器会当**网页**执行其脚本；`/assets/` 前缀免登录（只靠 HMAC token），一旦被直接在浏览器打开即同源执行，可读走 `localStorage.docspace_token`（后台 JWT）→ 账号接管。
+- 策略：**原始文档字节一个不改**（对象存储里原样保留、可下载），但"给浏览器看 / 给模型识别"的那一份统一转 PNG。收敛点是 `services._rasterize_asset`，被 `_register_assets` 与 `extract_images` 共用（7+ 个调用点自动覆盖）。
+- 尺寸：按 SVG 声明尺寸（width/height，pt/mm/cm/in 换算）→ viewBox → 兜底 1024×1024；**不缩放**（保清晰度）。声明尺寸 ≤0 或单边 >10000px 视为坏图丢弃。
+- 后端：svg 优先 cairosvg（可精确指定输出像素尺寸，需系统库 libcairo2），回落 LibreOffice；emf/wmf 只能 LibreOffice。**转换失败即丢弃**（内嵌图丢该张并记日志；上传的矢量文档判 failed，原文件仍可下载）。
+- 输入净化：剥离 `<!DOCTYPE>`（Illustrator/Inkscape 导出普遍带 PUBLIC DTD，直接拒绝会误杀正常文件），含 `<!ENTITY` 直接判坏图（防实体炸弹）。
+- 兜底：`/assets/` 只服务 `formats.SERVABLE`（位图）+ `X-Content-Type-Options: nosniff`；后台下载始终 `Content-Disposition: attachment`。存量矢量资产用 `python -m scripts.rasterize_assets [--dry-run]` 迁移。
 
 ### 图片提取与资质归集（services.py extract_images / collect_qualifications，M8）
 - `extract_images(session, user, path)`：原图提取（非 OCR）。图片文档直取原文件；PDF 用 `pdfimages -j -png`（JPEG 字节无损，`-list` 关联页码）；docx/pptx/xlsx 用 `zipfile` 解包 media（自然排序）；doc/ppt/xls 经 LibreOffice 转换后同源解包。提取物存对象存储 `assets/{doc_id}/{index:04d}.{ext}`，元数据登记 `document_assets` 表（upgrade 版本 m8，幂等建表）。单文档上限 100 张 / 50MB，超限截断标注；重复调用重建（文档更新后资产自动同步）；`url` 字段为多模态回答预留（阶段 B，返回 None）。
@@ -89,7 +101,7 @@ Auth 在外：校验 `Authorization: Bearer <API key>`，把 UserContext 写入 
 FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_response=True` + `stateless_http=True`（无状态模式：每次请求独立 transport，不追踪 session ID，服务端重启后客户端无需重新 initialize）。10 个工具：list/stat/read/search/describe/find_qa/record_qa/write_doc/get_images/collect_qualifications，全部同步函数。write_doc 是知识库写回专用通道（仅允许 `_wiki/` 前缀路径，原始 md/txt 不可覆盖；新建/覆盖同 path 时 doc_id 不变，服务层带 ok/denied/failed 审计）。describe 走云端视觉 API（OpenAI 兼容端点，`qwen-vl-max`，配置为空则降级提示），PDF 页用 pdftoppm 渲染，结果按 (租户, 文档, 页, prompt hash) 缓存 VisionCache；search 结果有内存缓存 search_cache（按租户/query/regex/可见部门）。
 
 ### 管理后台（admin.py / admin_auth.py / audit.py）
-- 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 仅存哈希（security.hash_api_key），生成时明文只返回一次。
+- 独立 JWT（HS256，12h，`DOCSPACE_ADMIN_SECRET` 签名）+ argon2 密码哈希（users.password_hash）。API key 通过 credentials 服务做 Fernet 认证加密保存，users.api_key_hash 保留为认证索引；主密钥由 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY 注入。普通用户独立端口应用 account_app 使用数据库会话，只提供注册/状态/个人 MCP JSON；超管审核入口 registration_admin，业务在 account_service。
 - vendor 需先「进入客户实例」才可访问客户 API，否则 403（**仅全权模式 vendor_full_access=true**；默认受限代管下 enter 403，厂商走 `/vendor/tenants` 开通企业与 `/vendor/tenants/{id}/departments|docs` 只读目录，且不可访问 `/settings*`）。
 - AuditMiddleware 解析 JSON-RPC body 记录 tools/call 到 audit_logs，内存计数（约 30s 粒度）flush 到 usage_samples。
 
@@ -107,5 +119,8 @@ FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_
 - rg 单文件输出无文件名前缀，须 `--with-filename`；rg 行号为 1-based。
 - 视觉理解模型 ≠ 图像生成模型：describe 用 `qwen-vl-max` 系，不是 jarvis 的 `OPENAI_IMAGE_MODEL`。
 - **models.py 改完必须立即跑 `python -m scripts.upgrade` 同步数据库 schema**，否则 ORM 查询新列直接 500。此错误已反复发生（至少 3 次），务必作为改完模型后的自动下一步，不可遗漏。
+- **云端部署保留单 worker**：`deploy/entrypoint.sh` 固定 `--workers 1`。将来多副本部署时只在一个副本设 `DOCSPACE_BACKGROUND_JOBS=true` 运行全局 QA 定时清理，其余 false；每进程的用量落库、配置重载与归集心跳不受此开关影响。归集互斥使用数据库行锁与心跳租约，不能仅靠进程数保证。
+- **归集任务卡死（云端专有）**：归集跑在 web 进程的 daemon 线程里，服务退出会留下 running 行。`_recollect_worker_guarded` 每 15 秒独立更新 UTC 心跳（复用 `updated_at`）；`recover_stale_tasks()` 只将超过 5 分钟无心跳的手动任务置 failed，避免副本启动误伤其他副本。启动、进度轮询和再次占位都会回收过期任务；`_claim_recollect_task` 用租户行与任务行 FOR UPDATE 保证 MySQL 当前读互斥。`DOCSPACE_BACKGROUND_JOBS` 仅控制全局 QA 定时清理，用量落库、配置同步与归集心跳在所有进程运行。
+- **容器时区**：`python:3.13-slim` 默认 UTC，会让资质 `valid_until` 判定（`admin.py` 的 `expired` 字段）与日志时间比本地少 8 小时（每天 00:00-08:00 到期的证书被判未过期）。Dockerfile 装 `tzdata` 并设 `TZ=Asia/Shanghai`，compose 可用 `TZ` 覆盖。
 
 > AI生成

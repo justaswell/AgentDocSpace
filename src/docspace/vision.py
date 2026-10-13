@@ -11,11 +11,12 @@ import httpx
 from docspace.auth import UserContext
 from docspace.config import settings
 from docspace.models import VisionCache
-from docspace.services import _resolve_doc
+from docspace import formats
+from docspace.services import _IMAGE_MIME, _resolve_doc
 
 _logger = logging.getLogger("docspace.qualification")
 
-IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff"}
+IMAGE_FORMATS = formats.IMAGE_DOC
 VISION_NOTE = "视觉模型解读，非原文；金额/日期/条款等关键信息请 describe 复核或核对原图"
 
 # M10 D3 固定转述 prompt（VisionCache key 的一部分，勿改格式——改动会使缓存失效）
@@ -149,12 +150,19 @@ def _is_qualification_entry(entry: dict) -> bool:
 
 
 def _page_image_bytes(doc, page: int) -> tuple[bytes, str]:
-    """返回 (图像字节, mime)：图片文档直读原文件，PDF 用 pdftoppm 渲染指定页。"""
+    """返回模型可读的图片与 MIME：矢量转 PNG，PDF 渲染指定页。"""
     from docspace.storage import get_storage
 
     if doc.format in IMAGE_FORMATS:
         raw = get_storage().get(doc.tenant_id, f"docs/{doc.id}")
-        mime = "image/jpeg" if doc.format == "jpg" else f"image/{doc.format}"
+        if doc.format in formats.NEEDS_RASTER:
+            from docspace.pipeline.vector import to_png
+
+            png = to_png(doc.format, raw)
+            if png is None:
+                raise ValueError("矢量图无法转换为图片，请检查文件或转换后端")
+            return png, "image/png"
+        mime = _IMAGE_MIME[doc.format]
         return raw, mime
     if doc.format == "pdf":
         if shutil.which("pdftoppm") is None:

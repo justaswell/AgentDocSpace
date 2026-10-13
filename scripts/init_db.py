@@ -16,7 +16,7 @@ def main() -> None:
     Base.metadata.create_all(get_engine())
     with session_scope() as session:
         keys = seed_demo(session)
-    print("演示数据已创建，请妥善保存以下 API key（明文只显示一次）：")
+    print("演示数据已创建，以下 API key 已加密保存，也可在管理后台再次查看：")
     for name, key in keys.items():
         print(f"  {name}: {key}")
     print(f"初始超管账号: {settings.seed_admin_username}（管理后台登录用）")

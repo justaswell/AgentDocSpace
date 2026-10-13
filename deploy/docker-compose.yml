@@ -51,17 +51,31 @@ services:
       DOCSPACE_MINIO_SECURE: "false"
       DOCSPACE_USE_LOCAL_STORAGE: "false"
       DOCSPACE_VIEWS_DIR: /data/views
+      DOCSPACE_CREDENTIAL_ENCRYPTION_KEY: ${DOCSPACE_CREDENTIAL_ENCRYPTION_KEY:?必须设置并备份}
+      DOCSPACE_ACCOUNT_REGISTRATION_ENABLED: ${DOCSPACE_ACCOUNT_REGISTRATION_ENABLED:-false}
+      DOCSPACE_ACCOUNT_TENANT_ID: ${DOCSPACE_ACCOUNT_TENANT_ID:?必须明确指定当前实例}
+      DOCSPACE_ACCOUNT_PUBLIC_URL: ${DOCSPACE_ACCOUNT_PUBLIC_URL:?必须设置用户站点地址}
+      DOCSPACE_MCP_PUBLIC_URL: ${DOCSPACE_MCP_PUBLIC_URL:?必须设置完整 MCP 地址}
       DOCSPACE_ADMIN_SECRET: ${DOCSPACE_ADMIN_SECRET:?必须设置}
       DOCSPACE_PUBLIC_BASE_URL: ${DOCSPACE_PUBLIC_BASE_URL:?必须设置为公网访问地址}
       DOCSPACE_VISION_BASE_URL: ${DOCSPACE_VISION_BASE_URL:-}
       DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
       DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}
+      # 时区：容器默认 UTC，会让「资质有效期」判定与日志时间比本地少 8 小时
+      # （每天 00:00-08:00 之间到期的证书会被判为未过期）
+      TZ: ${TZ:-Asia/Shanghai}
+      # 单文件上传体积上限（MB，默认 50）
+      DOCSPACE_MAX_UPLOAD_MB: ${DOCSPACE_MAX_UPLOAD_MB:-50}
+      # QA 定时清理：多副本时只在一个副本置 true；每进程用量/配置同步/归集心跳始终运行
+      DOCSPACE_BACKGROUND_JOBS: ${DOCSPACE_BACKGROUND_JOBS:-true}
     ports:
       # MCP + 资源访问通道（对外；agent 连接此端口，URL 保持不变）
       - "${DOCSPACE_PORT:-54930}:80"
       # 管理后台（默认仅监听宿主机回环 127.0.0.1:54932：本机或 SSH 隧道访问；
       # 公网直连请改成 0.0.0.0:54932 并配合 deploy/nginx.conf 的 IP 白名单）
       - "${DOCSPACE_ADMIN_PORT:-127.0.0.1:54932}:8081"
+      # 普通用户站点：独立进程、独立端口，不代理管理接口
+      - "${DOCSPACE_ACCOUNT_PORT:-54933}:8082"
     volumes:
       - views_data:/data/views
 

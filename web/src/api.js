@@ -18,7 +18,8 @@ api.interceptors.response.use(
       localStorage.removeItem('docspace_user')
       router.push('/login')
     }
-    const msg = err.response?.data?.detail || err.message || '请求失败'
+    const detail = err.response?.data?.detail
+    const msg = detail?.message || detail || err.message || '请求失败'
     ElMessage.error(typeof msg === 'string' ? msg : JSON.stringify(msg))
     return Promise.reject(err)
   },

@@ -85,5 +85,5 @@
   （仅服务器本机，远程先 `ssh -L 54932:127.0.0.1:54932 <服务器>` 再访问 `http://localhost:54932`）。
   初始超管账号见 `.env` 的 `DOCSPACE_SEED_ADMIN_USERNAME` / `DOCSPACE_SEED_ADMIN_PASSWORD`
   （默认 `ry19`，密码不再写入文档，只存在配置文件中）
-- 密钥**只显示一次**，关闭后无法再看；忘记需重新生成（旧 key 自动失效）
+- 密钥以认证加密方式保存，可以在授权范围内再次查看；重新生成会使旧 key 立即失效
 - 填入上文配置的 `Authorization` 头即可

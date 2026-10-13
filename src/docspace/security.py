@@ -3,7 +3,7 @@ import secrets
 
 
 def generate_api_key() -> str:
-    """生成 API key（明文只展示一次，数据库只存哈希）。"""
+    """生成随机 API key；持久化须通过 credentials 服务。"""
     return secrets.token_urlsafe(32)
 
 

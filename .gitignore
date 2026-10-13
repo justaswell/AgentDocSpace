@@ -26,3 +26,5 @@ backups/
 
 # macOS
 .DS_Store
+
+web/dist-account/

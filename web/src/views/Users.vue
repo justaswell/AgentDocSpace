@@ -3,13 +3,16 @@
     <h1 class="ds-page-title">用户管理</h1>
     <p class="ds-page-sub">管理后台账号与 agent 密钥</p>
 
-    <div class="ds-sheet">
+    <el-tabs v-if="canReview" v-model="activeTab"><el-tab-pane label="用户列表" name="users"/><el-tab-pane :label="`注册审核${pendingCount ? `（${pendingCount}）` : ''}`" name="review"/></el-tabs>
+    <RegistrationReview v-if="canReview" v-show="activeTab === 'review'" @pending="pendingCount = $event" @approved="load"/>
+    <div v-show="activeTab === 'users'" class="ds-sheet">
       <div class="ds-toolbar">
         <el-button type="primary" @click="openCreate">新建用户</el-button>
         <span class="ds-spacer" />
       </div>
       <el-table :data="rows" stripe empty-text="暂无用户">
-        <el-table-column prop="username" label="姓名" min-width="140" />
+        <el-table-column label="姓名 / 邮箱" min-width="200"><template #default="{row}">{{ row.email || row.username }}</template></el-table-column>
+        <el-table-column prop="phone" label="手机号" min-width="140" />
         <el-table-column label="角色" width="130">
           <template #default="{ row }">
             <el-tag :type="{ admin: 'warning', dept_admin: 'success', user: 'info' }[row.role] || 'info'">
@@ -40,7 +43,8 @@
         <el-table-column label="操作" min-width="320">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" size="small" @click="genKey(row)">生成密钥</el-button>
+            <el-button link type="primary" size="small" :disabled="!row.has_key || row.status !== 'active'" @click="viewKey(row)">查看密钥</el-button>
+            <el-button link type="primary" size="small" @click="genKey(row)">{{ row.has_key ? '重新生成' : '生成密钥' }}</el-button>
             <el-popconfirm title="吊销后该用户的所有 agent 连接将立即失效" @confirm="revoke(row)">
               <template #reference><el-button link type="danger" size="small" :disabled="!row.has_key">吊销</el-button></template>
             </el-popconfirm>
@@ -97,10 +101,10 @@
       </template>
     </el-dialog>
 
-    <!-- 密钥只显示一次 -->
-    <el-dialog v-model="keyDialog" title="密钥已生成" width="520px" :close-on-click-modal="false">
+    <!-- 可重复查看的加密密钥 -->
+    <el-dialog v-model="keyDialog" title="MCP 密钥" width="520px" :close-on-click-modal="false">
       <el-alert type="warning" :closable="false" style="margin-bottom: 12px"
-                title="密钥仅显示一次，请立即保存；关闭后无法再次查看" />
+                title="密钥已加密保存，可再次查看；请勿分享给他人" />
       <el-input :model-value="plainKey" readonly class="plain-key-input">
         <template #append>
           <el-button @click="copyKey">复制</el-button>
@@ -109,16 +113,20 @@
       <div style="margin-top: 12px; font-size: 13px; color: var(--ds-muted-soft)">
         复制到 .env：<code>DOCSPACE_API_KEY={{ plainKey }}</code>
       </div>
-      <template #footer><el-button type="primary" @click="keyDialog = false">我已保存</el-button></template>
+      <template #footer><el-button type="primary" @click="keyDialog = false">关闭</el-button></template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import RegistrationReview from './RegistrationReview.vue'
 import api from '../api'
 
+const canReview = ref(false)
+const activeTab = ref('users')
+const pendingCount = ref(0)
 const rows = ref([])
 const total = ref(0)
 const currentPage = ref(1)
@@ -234,7 +242,16 @@ function showKey(key) {
   keyDialog.value = true
 }
 
+async function viewKey(row) {
+  const { data } = await api.get(`/users/${row.id}/key`)
+  showKey(data.key)
+}
+
 async function genKey(row) {
+  if (row.has_key) {
+    try { await ElMessageBox.confirm('重新生成后，旧密钥立即失效，已连接的客户端需要更新。', '重新生成密钥', { type: 'warning' }) }
+    catch { return }
+  }
   const { data } = await api.post(`/users/${row.id}/key`)
   showKey(data.key)
   load()
@@ -284,6 +301,7 @@ function copyKey() {
 }
 
 onMounted(() => {
+  api.get('/registration-requests/capabilities').then(({ data }) => { canReview.value = data.can_review })
   load()
   loadDepts()
   pollTimer.value = setInterval(load, 10000)

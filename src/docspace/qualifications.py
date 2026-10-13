@@ -4,9 +4,11 @@
 """
 from __future__ import annotations
 
+from docspace import formats
 from docspace.models import Department, Document, DocumentAsset
 
 import logging
+from datetime import UTC, datetime, timedelta
 
 _logger = logging.getLogger("docspace.qualification")
 
@@ -18,7 +20,8 @@ QUAL_CATEGORIES = ("营业执照", "许可证", "认证证书", "其他")
 _MIN_ASSET_BYTES = 5120
 
 # 独立图片文档格式：图片本身就是文档内容，不应用 size 过滤
-_IMAGE_FORMATS = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif"}
+# （清单统一在 docspace/formats.py；含 svg 矢量文档）
+_IMAGE_FORMATS = formats.IMAGE_DOC
 
 
 def _is_standalone_image(doc: Document) -> bool:
@@ -681,11 +684,56 @@ def refresh_qualifications(session: Session, user, department: str | None = None
 
 # ---- M15: Async recollect with DB-persisted progress tracking ----
 
+_TASK_LEASE_SECONDS = 300
+_TASK_HEARTBEAT_SECONDS = 15
+
+
+def _utcnow() -> datetime:
+    # MySQL/SQLite 的 DATETIME 列不带时区，心跳统一写 UTC。
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _fail_stale_tasks(session: Session, tenant_id: int | None = None) -> int:
+    """只回收租约过期的手动任务；条件更新避免覆盖另一副本刚续写的心跳。"""
+    from docspace.models import CollectTask
+
+    now = _utcnow()
+    q = session.query(CollectTask).filter(
+        CollectTask.task_type == "recollect", CollectTask.status == "running",
+        CollectTask.updated_at < now - timedelta(seconds=_TASK_LEASE_SECONDS))
+    if tenant_id is not None:
+        q = q.filter(CollectTask.tenant_id == tenant_id)
+    return q.update({CollectTask.status: "failed",
+                     CollectTask.current: "归集心跳超时，服务可能已中断，请重新触发",
+                     CollectTask.updated_at: now}, synchronize_session=False)
+
+
+def _renew_task_lease(session: Session, task_id: int, **updates) -> bool:
+    """在当前事务续租并更新进度；旧线程不能写入已过期或已收尾的任务。"""
+    from docspace.models import CollectTask
+
+    now = _utcnow()
+    return bool(session.query(CollectTask).filter(
+        CollectTask.id == task_id, CollectTask.status == "running",
+        CollectTask.updated_at >= now - timedelta(seconds=_TASK_LEASE_SECONDS)
+    ).update({"updated_at": now, **updates}, synchronize_session=False))
+
+
+def _heartbeat_recollect_task(task_id: int) -> bool:
+    """续租仍有效的任务；已过期/收尾的任务不能被旧线程复活。"""
+    with session_scope() as session:
+        changed = _renew_task_lease(session, task_id)
+        session.commit()
+    return bool(changed)
+
 
 def get_collect_status(tenant_id: int) -> dict:
     """Query latest recollect task progress (DB-persisted, multi-worker visible)."""
     from docspace.models import CollectTask
     with session_scope() as session:
+        # 刚重启时未满租约的任务由进度轮询继续回收，无需再次重启服务。
+        _fail_stale_tasks(session, tenant_id)
+        session.commit()
         task = (session.query(CollectTask)
                 .filter(CollectTask.tenant_id == tenant_id,
                         CollectTask.task_type == "recollect")
@@ -710,25 +758,68 @@ def stop_recollect(tenant_id: int) -> bool:
                         CollectTask.task_type == "recollect",
                         CollectTask.status == "running").first())
         if task:
-            task.stop = True
+            changed = _renew_task_lease(session, task.id, stop=True)
             session.commit()
-            return True
+            return changed
         return False
+
+
+def _claim_recollect_task(session: Session, tenant_id: int, doc_ids: list[int],
+                          total_pages: int) -> int | None:
+    """原子占位：本租户无 running 归集任务时插入一行并返回 task_id，已有则返回 None。
+
+    为什么必须加锁：原先「先查 running 再插入」的写法在云端会失效——部署脚本
+    (deploy/entrypoint.sh) 用 `--workers 2` 起了两个进程，同一租户的两个请求可以
+    同时通过检查，跑出两个并发全量归集，互相覆盖资质行与 wiki 页；用户在后台
+    连点两次按钮也能触发同样的竞态。
+    做法：先对本租户行加排它锁（SELECT ... FOR UPDATE）把「查 + 插」串行化。
+    SQLite 测试只能验证顺序调用；生产并发互斥依赖 MySQL 行锁。
+    """
+    from docspace.models import CollectTask, Tenant
+
+    session.query(Tenant).filter(Tenant.id == tenant_id).with_for_update().first()
+    _fail_stale_tasks(session, tenant_id)
+    existing = (session.query(CollectTask)
+                .filter(CollectTask.tenant_id == tenant_id,
+                        CollectTask.task_type == "recollect",
+                        CollectTask.status == "running").with_for_update().first())
+    if existing is not None:
+        return None
+    task = CollectTask(
+        tenant_id=tenant_id, task_type="recollect", status="running",
+        doc_ids=_json.dumps(doc_ids), total=len(doc_ids), done=0,
+        total_images=total_pages, updated_at=_utcnow())
+    session.add(task)
+    session.flush()
+    return task.id
+
+
+def recover_stale_tasks() -> dict:
+    """回收超过 5 分钟无心跳的手动任务，保留其他副本仍有效的任务。
+
+    worker 每 15 秒独立续租，耗时模型调用不影响心跳。服务崩溃后最多等待
+    一个租约周期；启动、查询进度、再次认领都会检查过期任务。auto 队列保持不变。
+    """
+    from docspace.models import CollectTask
+
+    with session_scope() as session:
+        stale_failed = _fail_stale_tasks(session)
+        pending_left = (session.query(CollectTask)
+                        .filter(CollectTask.status == "pending").count())
+        session.commit()
+    if stale_failed or pending_left:
+        _logger.warning(
+            "[任务恢复] 心跳超时的归集任务 %d 个已置 failed；仍在排队的 auto 任务 %d 个",
+            stale_failed, pending_left)
+    return {"failed": stale_failed, "pending": pending_left}
 
 
 def recollect_async(tenant_id: int, visible: set[int] | None,
                     dept_name: str | None, path: str | None) -> int:
     """Start async recollect. Returns doc count, or -1 if already running.
-    M15: DB CollectTask for multi-worker safety."""
-    from docspace.models import CollectTask, Department as _Dept
+    M15: DB CollectTask for multi-worker safety（互斥见 _claim_recollect_task）。"""
+    from docspace.models import Department as _Dept
     with session_scope() as session:
-        existing = (session.query(CollectTask)
-                    .filter(CollectTask.tenant_id == tenant_id,
-                            CollectTask.task_type == "recollect",
-                            CollectTask.status == "running").first())
-        if existing:
-            session.rollback()
-            return -1
         q = session.query(Document).filter(
             Document.tenant_id == tenant_id,
             Document.status == "ready")
@@ -745,15 +836,12 @@ def recollect_async(tenant_id: int, visible: set[int] | None,
         total_pages = (session.query(ReadableView)
                        .filter(ReadableView.document_id.in_(doc_ids or [0])).count()
                        if doc_ids else 0)
-        task = CollectTask(
-            tenant_id=tenant_id, task_type="recollect", status="running",
-            doc_ids=_json.dumps(doc_ids), total=len(doc_ids), done=0,
-            total_images=total_pages)
-        session.add(task)
-        session.flush()
-        task_id = task.id
+        task_id = _claim_recollect_task(session, tenant_id, doc_ids, total_pages)
+        if task_id is None:
+            session.rollback()
+            return -1
         session.commit()
-    t = threading.Thread(target=_recollect_worker,
+    t = threading.Thread(target=_recollect_worker_guarded,
                          args=(task_id, tenant_id, doc_ids), daemon=True)
     t.start()
     return len(doc_ids)
@@ -761,31 +849,65 @@ def recollect_async(tenant_id: int, visible: set[int] | None,
 
 def recollect_docs_async(tenant_id: int, doc_ids: list[int]) -> int:
     """M17: 多选文档异步归集。返回文档数，已有任务运行中返回 -1。"""
-    from docspace.models import CollectTask
     with session_scope() as session:
-        existing = (session.query(CollectTask)
-                    .filter(CollectTask.tenant_id == tenant_id,
-                            CollectTask.task_type == "recollect",
-                            CollectTask.status == "running").first())
-        if existing:
-            session.rollback()
-            return -1
         # 页级进度：total_images 语义为总页数（按 ReadableView 页记录统计）
         total_images = (session.query(ReadableView)
                         .filter(ReadableView.document_id.in_(doc_ids or [0])).count()
                         if doc_ids else 0)
-        task = CollectTask(
-            tenant_id=tenant_id, task_type="recollect", status="running",
-            doc_ids=_json.dumps(doc_ids), total=len(doc_ids), done=0,
-            total_images=total_images)
-        session.add(task)
-        session.flush()
-        task_id = task.id
+        task_id = _claim_recollect_task(session, tenant_id, doc_ids, total_images)
+        if task_id is None:
+            session.rollback()
+            return -1
         session.commit()
-    t = threading.Thread(target=_recollect_worker,
+    t = threading.Thread(target=_recollect_worker_guarded,
                          args=(task_id, tenant_id, doc_ids), daemon=True)
     t.start()
     return len(doc_ids)
+
+
+def _recollect_worker_guarded(task_id: int, tenant_id: int, doc_ids: list[int]) -> None:
+    """线程入口包装：无论怎么崩，都要把任务置为终态。
+
+    _recollect_worker 内部已按文档隔离异常，但 DB 抖动等意外仍可能让线程带着
+    running 状态消失——那正是「云端归集卡住」的成因，所以这里兜一层：异常 → failed
+    + 原因（进程级崩溃则由下次启动 recover_stale_tasks 收尾）。
+    """
+    from docspace.models import CollectTask
+
+    heartbeat_stop = threading.Event()
+
+    def heartbeat_loop():
+        while not heartbeat_stop.wait(_TASK_HEARTBEAT_SECONDS):
+            try:
+                if not _heartbeat_recollect_task(task_id):
+                    return
+            except Exception:
+                _logger.warning("[recollect] task=%s 心跳失败", task_id, exc_info=True)
+
+    heartbeat = None
+    try:
+        if not _heartbeat_recollect_task(task_id):
+            recover_stale_tasks()
+            return
+        heartbeat = threading.Thread(target=heartbeat_loop,
+                                     name=f"recollect-heartbeat-{task_id}", daemon=True)
+        heartbeat.start()
+        _recollect_worker(task_id, tenant_id, doc_ids)
+    except Exception as e:
+        _logger.error("[recollect] tenant=%s worker 异常退出: %s", tenant_id, e, exc_info=True)
+        try:
+            with session_scope() as session:
+                t = session.get(CollectTask, task_id)
+                if t is not None and t.status == "running":
+                    t.status = "failed"
+                    t.current = f"归集异常中断：{e}"[:200]
+                session.commit()
+        except Exception:
+            _logger.error("[recollect] 标记 failed 亦失败（留待下次启动恢复）", exc_info=True)
+    finally:
+        heartbeat_stop.set()
+        if heartbeat is not None and heartbeat.ident is not None:
+            heartbeat.join(timeout=1)
 
 
 def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
@@ -803,7 +925,7 @@ def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
     def should_stop():
         with session_scope() as s:
             t = s.get(CollectTask, task_id)
-            return bool(t and t.stop)
+            return t is None or t.status != "running" or t.stop
 
     def on_page_done(page: int, asset_count: int):
         nonlocal done_pages_accum, last_flush_time
@@ -811,19 +933,19 @@ def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
         now = _time.time()
         if now - last_flush_time >= 3:
             with session_scope() as s:
-                t = s.get(CollectTask, task_id)
-                if t:
-                    t.done_images = done_pages_accum
-                    t.current = f"{current_doc_name} p.{page}"
-                    s.commit()
+                _renew_task_lease(s, task_id, done_images=done_pages_accum,
+                                 current=f"{current_doc_name} p.{page}")
+                s.commit()
             last_flush_time = now
 
     for i, did in enumerate(doc_ids):
         with session_scope() as session:
             task = session.get(CollectTask, task_id)
+            if task is None or task.status != "running":
+                return
             if task and task.stop:
                 _logger.info("[recollect] tenant=%s: stop signal received", tenant_id)
-                task.status = "stopped"
+                _renew_task_lease(session, task_id, status="stopped")
                 session.commit()
                 return
         try:
@@ -835,12 +957,14 @@ def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
                                  i + 1, len(doc_ids), did, doc.path)
                     # update current to doc name for better UX
                     with session_scope() as s2:
-                        t2 = s2.get(CollectTask, task_id)
-                        if t2:
-                            t2.current = doc.path
-                            s2.commit()
+                        if not _renew_task_lease(s2, task_id, current=doc.path):
+                            return
+                        s2.commit()
                     sync_qualifications(session, doc, on_page_done=on_page_done,
                                          should_stop=should_stop)
+                    if not _renew_task_lease(session, task_id):
+                        session.rollback()
+                        return
                     session.commit()
                 else:
                     _logger.debug("[recollect] doc=%s: not found, skip", did)
@@ -848,23 +972,25 @@ def _recollect_worker(task_id: int, tenant_id: int, doc_ids: list[int]):
             _logger.error("[recollect] doc_id=%s failed: %s", did, e, exc_info=True)
         finally:
             with session_scope() as session:
-                task = session.get(CollectTask, task_id)
-                if task:
-                    task.done = i + 1
-                    task.done_images = done_pages_accum
-                    task.current = ""
-                    session.commit()
+                _renew_task_lease(session, task_id, done=i + 1,
+                                 done_images=done_pages_accum, current="")
+                session.commit()
+    if not _heartbeat_recollect_task(task_id):
+        return
     try:
         with session_scope() as session:
             refresh_wiki_category_pages(session, tenant_id)
+            if not _renew_task_lease(session, task_id):
+                session.rollback()
+                return
             session.commit()
             _logger.info("[recollect] tenant=%s: wiki refresh done", tenant_id)
     except Exception as e:
         _logger.error("[recollect] wiki refresh failed: %s", e, exc_info=True)
     with session_scope() as session:
         task = session.get(CollectTask, task_id)
-        if task:
-            task.status = "done"
-            task.current = ""
+        if task and task.status == "running":
+            _renew_task_lease(session, task_id,
+                             status="stopped" if task.stop else "done", current="")
             session.commit()
     _logger.info("[recollect] tenant=%s: done", tenant_id)

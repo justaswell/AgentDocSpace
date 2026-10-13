@@ -15,7 +15,9 @@ AIGC:
 
 **特性**：
 - 多租户文档仓库：部门隔离 + 共享区；管理员 / 部门管理员 / 普通用户三级角色（用户可逻辑删除）
-- 归一化管线：16 种格式（txt/md/pdf/docx/pptx/xlsx/doc/ppt/xls + 图片 png/jpg/jpeg/webp/gif/bmp/tiff）→ 统一可读视图
+- 归一化管线：17 种格式（txt/md/pdf/docx/pptx/xlsx/doc/ppt/xls + 位图 png/jpg/jpeg/webp/gif/bmp/tiff/tif + 矢量 svg）→ 统一可读视图；**格式清单唯一出处 `src/docspace/formats.py`**
+- 上传校验：格式白名单（不支持的格式直接拒绝并提示支持清单）+ 单文件体积上限（`DOCSPACE_MAX_UPLOAD_MB`，默认 50MB）
+- 图片资产安全：矢量图（svg/emf/wmf）入库前统一按**原尺寸**转 PNG，资产库只落位图，`/assets/` 只服务位图（矢量图可携带脚本，直出即同源 XSS）
 - MCP 服务：10 个工具（类 shell 读取 + 全文搜索 + 视觉理解 + 图片提取 + 资质归集 + 问答对 + 知识库写回）
 - llmwiki 知识库：`write_doc` 写回通道 + 适配版 skill 包 + WIKI 弹窗向导
 - 管理后台：文档树、用户/密钥、审计留痕、用量统计、备份恢复升级
@@ -31,7 +33,7 @@ AIGC:
 |---|---|
 | admin（超管） | 租户内全部部门；可登录管理后台 |
 | dept_admin（部门管理员） | 指定部门（可多个）+ 共享区；可登录管理后台，可见范围全链路收窄 |
-| user（普通用户） | 所属唯一部门 + 共享区；**不可登录后台**（登录返回 403，走 MCP） |
+| user（普通用户） | 所属部门 + 共享区；不可登录管理后台；自助注册获批后可登录独立用户站点，只查看 MCP JSON |
 | vendor（厂商） | 跨租户；权限由 `DOCSPACE_VENDOR_FULL_ACCESS` 控制——默认**受限代管**（仅开通企业 + 查看文档目录，不提供 MCP key，不可进入实例）；设为 `true` 恢复旧行为（进入客户实例全权代管） |
 
 - 共享区（is_shared 部门）对所有用户自动可见
@@ -39,13 +41,13 @@ AIGC:
 
 ### 1.2 管理后台
 
-地址：开发模式 `http://localhost:54931`，交付部署 `http://<服务器>:<DOCSPACE_PORT>`（默认 54930）。
+地址：开发模式 `http://localhost:54931`，交付部署 `http://127.0.0.1:54932`（默认仅回环，远程使用 SSH 隧道）。
 
 | 页面 | 功能 |
 |---|---|
 | 工作台 | 统计卡：文档/部门/用户/存储用量 |
 | 文档 | 树形目录（部门 → 目录 → _wiki → 文档）、模糊搜索、上传（单文件/文件夹批量）、下载源文件、可导出标记、批量删除/一键清空部门/手动解析图片（R2） |
-| 用户 | 新建/编辑/删除用户 + 密钥管理（API key 明文只显示一次）、角色三态部门控件 |
+| 用户 | 新建/编辑/删除用户、超管注册审核、密钥生成/再次查看/吊销、角色与部门管理 |
 | Q&A | 问答对库与命中统计 |
 | 审计 | MCP 调用与后台操作留痕，按操作筛选 |
 | 用量 | 调用计数 + 带宽采样 + 按部门存储柱状 |
@@ -66,7 +68,7 @@ MCP 端点：`http://localhost:54930/mcp`（开发，调试环境固定 54930）
 }
 ```
 
-API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演示 key），明文只显示一次。
+API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演示 key），使用 `.env` 的独立主密钥认证加密保存，授权管理员可再次查看；重新生成后旧密钥立即失效。
 
 **10 个工具**：
 
@@ -83,6 +85,12 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 | `collect_qualifications` | 可见部门文档图片逐张视觉判断，归集结构化资质清单（同名称+机构跨文档去重） |
 
 权限模型：所有工具经服务层做 路径 → 部门 → 可见性 校验，越权抛错；vendor 跨租户全量可见**仅在 `DOCSPACE_VENDOR_FULL_ACCESS=true` 时生效**（默认受限代管下厂商不提供 MCP key），其余角色按部门收窄。
+
+### 普通用户注册与 MCP 配置
+
+普通用户站点独立于管理后台：本机 `http://127.0.0.1:54933/register`。填写邮箱、手机号、密码并选择一个部门，超管在「用户管理 → 注册审核」批准后，用户可登录查看并复制自己的 MCP JSON。用户端没有文档或管理接口；MCP 继续按实际部门和共享区授权。首期不发送邮件/短信、不做联系方式验证，忘记密码或申请被拒绝时联系管理员。
+
+部署配置见 [注册与密钥升级说明](docs/account-registration.md)。旧版 API Key 在 m19 升级时统一重新生成一次，需更新原客户端；停用账号不启用、无密钥或已删除账号不自动发钥。
 
 ### 1.4 llmwiki 知识库（写回工作流）
 
@@ -147,11 +155,19 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 
 ### 2.1 开发机直跑
 
-**系统依赖**（M2/M3 引入）：`ripgrep`（search）、`poppler-utils`（PDF 页渲染）、LibreOffice（doc/ppt/xls 老格式转换）：
+**系统依赖**（M2/M3 引入）：`ripgrep`（search）、`poppler-utils`（提供 `pdfimages` 提取 PDF 内嵌图片和 `pdftoppm` 渲染 PDF 页）、LibreOffice（doc/ppt/xls 老格式转换 + emf/wmf 矢量图转位图）、`libcairo2`（可选，svg 原尺寸转 PNG 的 cairosvg 后端；缺失时自动退回 LibreOffice）：
 
 ```bash
-sudo apt install ripgrep poppler-utils libreoffice-writer libreoffice-calc libreoffice-impress
+sudo apt install ripgrep poppler-utils libreoffice-writer libreoffice-calc libreoffice-impress libcairo2
 ```
+
+macOS 的 PDF 工具使用 `brew install poppler` 安装；用 `pdfimages -v` 检查是否可用。
+生产镜像已在 `deploy/Dockerfile` 中安装 `poppler-utils`，无需额外手动安装。
+
+手动归集任务每 15 秒更新心跳，超过 5 分钟无心跳才被标记失败。启动、查询进度和
+再次发起归集都会回收过期任务，其他副本运行中的任务会保留。多副本部署时只在
+一个副本上设置 `DOCSPACE_BACKGROUND_JOBS=true` 运行 QA 定时清理；各副本的用量
+落库、配置同步和归集心跳始终运行。
 
 **基础设施 + 初始化 + 启动**：
 
@@ -304,6 +320,7 @@ cd web && npm run build  # 或 npm run dev 热更新
 |---|---|---|
 | `DOCSPACE_DB_URL` | mysql+pymysql://docspace:docspace@localhost:3306/docspace | 数据库连接（交付模式由 compose 注入） |
 | `DOCSPACE_MINIO_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_SECURE` | localhost:9000 / docspace / docspace123 / false | 对象存储 |
+| `DOCSPACE_MINIO_BUCKET` / `_KEY_PREFIX` | 空 / 空 | 指定共享桶时按 `前缀/t{租户ID}/` 存储；留空沿用每租户独立桶，备份遵循相同范围 |
 | `DOCSPACE_USE_LOCAL_STORAGE` | false | true 时原文件落本地目录（无 MinIO 环境/测试用） |
 | `DOCSPACE_VIEWS_DIR` | .views | 可读视图文件目录 |
 | `DOCSPACE_ADMIN_SECRET` | dev 默认值 | 管理后台 JWT 签名密钥，**生产必须覆盖** |

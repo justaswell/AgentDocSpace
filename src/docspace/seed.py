@@ -3,11 +3,11 @@ from sqlalchemy.orm import Session
 from docspace.admin_auth import hash_password
 from docspace.config import settings
 from docspace.models import Department, Tenant, User, UserDepartment
-from docspace.security import generate_api_key, hash_api_key
+from docspace.credentials import issue_user_key
 
 
 def seed_demo(session: Session) -> dict:
-    """创建演示租户与用户，返回明文 API key（只打印一次）。"""
+    """创建演示租户与用户，返回本次生成的 API key（密文持久化，可再次查看）。"""
     tenant = Tenant(name="演示客户")
     session.add(tenant)
     session.flush()
@@ -20,12 +20,12 @@ def seed_demo(session: Session) -> dict:
 
     def mk_user(username: str, role: str, depts: list[Department],
                 tenant_id: int | None = tenant.id, password: str | None = None) -> str:
-        key = generate_api_key()
         user = User(tenant_id=tenant_id, username=username,
-                    api_key_hash=hash_api_key(key), role=role,
+                    role=role,
                     password_hash=hash_password(password) if password else None)
         session.add(user)
         session.flush()
+        key = issue_user_key(session, user)
         for d in depts:
             session.add(UserDepartment(user_id=user.id, department_id=d.id))
         return key

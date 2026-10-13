@@ -37,17 +37,29 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
+        from docspace.credentials import validate_credential_store
+        validate_credential_store()
         from docspace.audit import start_usage_flusher
         # M11：启动时从 DB 加载后台保存的配置（DB 优先于环境变量），
         # 使后台保存的 VLM/LLM 配置在重启后仍然生效
         from docspace.settings_store import load_settings_from_db, start_settings_reloader
         load_settings_from_db()
-        # M17: 移除自动归集后台线程——资质归集改为纯手动触发
-        start_usage_flusher()  # 用量定时落库后台线程（daemon，30s 粒度）
-        start_settings_reloader()  # M15: 配置周期重载（30s，多 worker 同步）
-        # M18: QA 问答对定时清理（每小时 LLM 合并去重，APScheduler daemon）
-        from docspace.qa_cleanup import start_qa_cleanup_scheduler
-        start_qa_cleanup_scheduler()
+        # 云端修复（2026-09）：归集任务是进程内线程，容器重启/重部署/OOM 后线程消失，
+        # 但任务行仍是 running —— 而归集互斥只看该状态，会永久堵死该租户后续归集。
+        # 仅回收超过租约时间无心跳的任务，不能误伤其他副本的活跃线程。
+        from docspace.qualifications import recover_stale_tasks
+        recover_stale_tasks()
+        # 两者维护本进程的内存，所有副本都必须运行。
+        start_usage_flusher()
+        start_settings_reloader()
+        if settings.background_jobs:
+            # M18: QA 问答对定时清理（每小时 LLM 合并去重，APScheduler daemon）
+            from docspace.qa_cleanup import start_qa_cleanup_scheduler
+            start_qa_cleanup_scheduler()
+        else:
+            # 多副本部署时只在其中一个副本开启（见 config.background_jobs 说明）
+            logging.getLogger("docspace.qualification").warning(
+                "[启动] DOCSPACE_BACKGROUND_JOBS=false：跳过 QA 定时清理")
         # MCP 子应用的 lifespan 需手动合并：其 session manager 依赖 run() 初始化
         async with raw_mcp_app.router.lifespan_context(raw_mcp_app):
             yield
@@ -58,6 +70,8 @@ def create_app() -> FastAPI:
         redoc_url=None if _is_prod else "/redoc",
         openapi_url=None if _is_prod else "/openapi.json",
     )
+    from docspace.registration_admin import router as registration_router
+    app.include_router(registration_router)
     app.include_router(admin_router)   # /api/admin/*（注册在前，优先于 mount）
 
     # VW-06: 覆盖 Server 响应头，隐藏 uvicorn 指纹
@@ -77,12 +91,18 @@ def create_app() -> FastAPI:
         AuthMiddleware 对 /assets/ 前缀显式放行（见 auth.py）。
         """
         from docspace.models import Document, DocumentAsset
+        from docspace.formats import SERVABLE
         from docspace.services import verify_asset_token
         from docspace.storage import get_storage
 
         # index 段可能带前导零（0001），与存储文件名一致
         if not index.isdigit() or "." in ext or "/" in ext or ".." in ext:
             raise HTTPException(status_code=400, detail="资源路径无效")
+        # 只直出位图：矢量图（svg 等）可能携带脚本，一旦被直接在浏览器打开
+        # 就是同源执行（可读走 localStorage 里的后台 JWT）。资产入库时已统一
+        # 转成 PNG，这里再兜一层，挡历史遗留数据与将来误加格式。
+        if ext.lower() not in SERVABLE:
+            raise HTTPException(status_code=404, detail="该资源格式不支持直接访问")
         path = f"{tenant_id}/{doc_id}/{index}.{ext}"
         if not verify_asset_token(token, path, expires):
             raise HTTPException(status_code=403, detail="链接无效或已过期")
@@ -98,7 +118,8 @@ def create_app() -> FastAPI:
                 data = get_storage().get(tenant_id, f"assets/{doc_id}/{index}.{ext}")
             except Exception:
                 raise HTTPException(status_code=404, detail="图片文件缺失")
-        return Response(content=data, media_type=asset.mime)
+        return Response(content=data, media_type=asset.mime,
+                        headers={"X-Content-Type-Options": "nosniff"})
 
     app.mount("/", mcp_app)            # MCP 子应用收到完整路径 /mcp
     return app

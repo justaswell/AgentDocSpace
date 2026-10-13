@@ -20,6 +20,20 @@ def _client():
     return c, {"Authorization": f"Bearer {r.json()['token']}"}
 
 
+def _wait_for_recollect(client, headers):
+    """接口返回后线程仍在运行；等终态再断言结果，避免污染后续测试数据库。"""
+    import time
+
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        r = client.get("/api/admin/qualifications/recollect/status", headers=headers)
+        assert r.status_code == 200
+        if not r.json().get("running"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("归集任务未在测试超时前结束")
+
+
 def test_qualification_list_empty(tmp_path):
     init_engine(f"sqlite:///{tmp_path}/t.db")
     Base.metadata.create_all(get_engine())
@@ -87,6 +101,7 @@ def test_delete_and_recollect(tmp_path, monkeypatch):
     r = c.post("/api/admin/qualifications/recollect", headers=h,
                json={"path": "许可.md"})
     assert r.status_code == 200
+    _wait_for_recollect(c, h)
     r = c.get("/api/admin/qualifications", headers=h)
     assert r.json()["total"] == 1 and r.json()["items"][0]["source_type"] == "collect"
     qid = r.json()["items"][0]["id"]
@@ -131,13 +146,7 @@ def test_docs_tree_and_recollect_docs(tmp_path, monkeypatch):
                json={"doc_ids": [doc_id]})
     assert r.status_code == 200
     assert r.json()["total"] == 1
-    # 等待归集完成（同步等待 worker 线程）
-    import time
-    for _ in range(30):
-        r = c.get("/api/admin/qualifications/recollect/status", headers=h)
-        if not r.json().get("running"):
-            break
-        time.sleep(0.2)
+    _wait_for_recollect(c, h)
     r = c.get("/api/admin/qualifications", headers=h)
     assert r.json()["total"] == 1
     assert r.json()["items"][0]["source_type"] == "collect"

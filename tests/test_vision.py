@@ -73,3 +73,49 @@ def test_describe_forbidden(seeded, monkeypatch):
         with pytest.raises(PermissionError):
             describe_page(session, resolve_api_key(seeded["legal_key"]),
                           "技术部/扫描件.png", 1, "x")
+
+
+@pytest.mark.parametrize("fmt,mime", [("svg", "image/png"), ("tif", "image/tiff"),
+                                     ("jpeg", "image/jpeg")])
+def test_describe_image_format_and_payload(seeded, monkeypatch, fmt, mime):
+    import base64
+    import docspace.vision as vision_mod
+    from docspace.pipeline import vector
+    from docspace.storage import get_storage
+
+    _mock_vision(monkeypatch)
+    raw = b'<svg width="10" height="10"/>' if fmt == "svg" else b"test-image"
+    png = b"\x89PNG\r\n\x1a\nconverted-image"
+    monkeypatch.setattr(vector, "to_png", lambda f, data: png)
+    requests = []
+    original_post = vision_mod.httpx.post
+
+    def capture(*args, **kwargs):
+        requests.append(kwargs["json"])
+        return original_post(*args, **kwargs)
+
+    monkeypatch.setattr(vision_mod.httpx, "post", capture)
+    with session_scope() as session:
+        tech = session.query(Department).filter(Department.name == "技术部").first()
+        doc = ingest_document(session, seeded["tenant_id"], tech.id,
+                              f"资质.{fmt}", f"资质.{fmt}", raw)
+        result = describe_page(session, resolve_api_key(seeded["tech_key"]),
+                               f"技术部/资质.{fmt}", 1, "识别文字")
+        assert result["source_type"] == "vision"
+        assert get_storage().get(doc.tenant_id, f"docs/{doc.id}") == raw
+    url = requests[0]["messages"][0]["content"][1]["image_url"]["url"]
+    payload = png if fmt == "svg" else raw
+    assert url == f"data:{mime};base64,{base64.b64encode(payload).decode()}"
+
+
+def test_describe_svg_conversion_failure(seeded, monkeypatch):
+    from docspace.pipeline import vector
+
+    _mock_vision(monkeypatch)
+    monkeypatch.setattr(vector, "to_png", lambda *args: None)
+    with session_scope() as session:
+        tech = session.query(Department).filter(Department.name == "技术部").first()
+        ingest_document(session, seeded["tenant_id"], tech.id, "坏图.svg", "坏图.svg", b"bad")
+        result = describe_page(session, resolve_api_key(seeded["tech_key"]),
+                               "技术部/坏图.svg", 1, "识别文字")
+        assert "无法转换" in result["error"]

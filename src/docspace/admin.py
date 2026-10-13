@@ -25,6 +25,19 @@ _LOGIN_WINDOW = 300      # 5 分钟窗口
 _LOGIN_MAX_FAILURES = 5  # 5 次失败后锁定 5 分钟
 
 
+async def _read_upload_limited(file: UploadFile) -> bytes:
+    """最多读取上限 + 1 字节；拒绝大文件前不把整个临时文件载入内存。"""
+    limit = settings.max_upload_mb * 1024 * 1024
+    if file.size is not None and file.size > limit:
+        raise HTTPException(status_code=413,
+                            detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB")
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413,
+                            detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB")
+    return data
+
+
 def _auth_header(authorization: str | None = Header(default=None)) -> dict:
     """JWT 认证依赖：Authorization: Bearer <token>。
 
@@ -40,10 +53,13 @@ def _auth_header(authorization: str | None = Header(default=None)) -> dict:
         payload = decode_token(token, settings.admin_secret)
     except Exception:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    if payload.get("role") not in ("admin", "dept_admin", "vendor", "vendor_admin"):
+        raise HTTPException(status_code=403, detail="无权访问管理后台")
     if payload.get("role") != "vendor_admin":
         with session_scope() as session:
             u = session.query(User).filter(User.id == payload.get("user_id")).first()
-            if u is None or u.is_deleted or u.status != "active":
+            if (u is None or u.is_deleted or u.status != "active"
+                    or u.role != payload.get("role") or u.tenant_id != payload.get("tenant_id")):
                 raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
     return payload
 
@@ -58,7 +74,7 @@ def _visible_user_or_403(session, payload: dict, uid: int) -> User:
     role = payload.get("role")
     user = session.query(User).filter(
         User.id == uid, User.tenant_id == tenant_id,
-        User.is_deleted.is_(False)).first()
+        User.is_deleted.is_(False)).with_for_update().first()
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
     if role in ("admin", "vendor_admin"):
@@ -305,7 +321,7 @@ async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(
     results = []
     for f in file:
         try:
-            data = await f.read()
+            data = await _read_upload_limited(f)
             p = path or (f.filename or "未命名")
             with session_scope() as session:
                 doc = ingest_document(session, tenant_id, dep.id, p, f.filename or p, data)
@@ -314,7 +330,10 @@ async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(
                     result="ok" if doc.status == "ready" else "failed")
                 session.commit()
             results.append({"id": doc.id, "path": p, "status": doc.status})
+        except HTTPException as e:
+            results.append({"path": getattr(f, "filename", "?"), "error": e.detail})
         except Exception as e:
+            # 含 ingest_document 抛出的「不支持的格式」——前端以红色 error 标签展示
             results.append({"path": getattr(f, "filename", "?"), "error": str(e)[:200]})
     return results
 
@@ -460,13 +479,14 @@ def _can_transcribe(session, doc: Document) -> bool:
     内嵌图格式须已登记资产（视为含图）且视图尚无转述段落；其余跳过。
 
     R3 补丁：视觉 API 未配置时全部跳过（深度解析依赖 VLM 语义层）。"""
+    from docspace import formats
     from docspace.services import _IMAGE_FORMATS, _view_path, _vision_configured
 
     if not _vision_configured():
         return False
     if doc.format in _IMAGE_FORMATS:
         return doc.status != "ready"  # ready 图片文档 = 已转述
-    if doc.format not in ("pdf", "docx", "pptx", "xlsx", "doc", "ppt", "xls"):
+    if doc.format not in (formats.PDF | formats.OOXML | formats.LEGACY):
         return False
     from docspace.models import DocumentAsset
     if session.query(DocumentAsset).filter(
@@ -594,8 +614,11 @@ def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
         session.commit()
     media_type = mimetypes.guess_type(doc.original_name)[0] or "application/octet-stream"
     disposition = f"attachment; filename*=UTF-8''{quote(doc.original_name)}"
+    # attachment（浏览器只下载不渲染）+ nosniff：即便上传的是 html/svg，
+    # 也不会在本站源上被当成页面执行（矢量文档的原文件仍原样保留可下载）
     return Response(content=data, media_type=media_type,
-                    headers={"Content-Disposition": disposition})
+                    headers={"Content-Disposition": disposition,
+                             "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/docs/{doc_id}/assets")
@@ -715,6 +738,8 @@ def list_users(page: int | None = None, page_size: int = 15,
         visible = None
         if payload.get("role") == "dept_admin":
             visible = _visible_dept_ids(session, payload)
+        from docspace.models import SelfServiceAccount
+        accounts = {a.user_id: a for a in session.query(SelfServiceAccount).filter(SelfServiceAccount.tenant_id == tenant_id)}
         rows = []
         for u in users:
             if u.role == "admin":
@@ -731,6 +756,10 @@ def list_users(page: int | None = None, page_size: int = 15,
             rows.append({"id": u.id, "username": u.username, "role": u.role,
                          "status": u.status, "has_key": bool(u.api_key_hash),
                          "department_ids": dept_ids})
+        for row in rows:
+            account = accounts.get(row["id"])
+            row["email"] = account.email if account else None
+            row["phone"] = account.phone if account else None
         if page is None:
             return rows
         total = len(rows)
@@ -781,9 +810,10 @@ def _validate_user_departments(session, payload: dict, role: str,
 
 
 @router.post("/users")
-def create_user(body: dict, payload: dict = Depends(_auth_header)):
+def create_user(body: dict, response: Response, payload: dict = Depends(_auth_header)):
+    response.headers["Cache-Control"] = "no-store"
     from docspace.models import UserDepartment
-    from docspace.security import generate_api_key, hash_api_key
+    from docspace.credentials import issue_user_key
 
     tenant_id = _tenant_or_403(payload)
     username = (body.get("username") or "").strip()
@@ -800,18 +830,17 @@ def create_user(body: dict, payload: dict = Depends(_auth_header)):
         dept_ids = _validate_user_departments(session, payload, role, dept_ids)
         if session.query(User).filter(User.username == username).first():
             raise HTTPException(status_code=409, detail="用户名已存在")
-        key = generate_api_key() if body.get("generate_key") else None
         user = User(tenant_id=tenant_id, username=username, role=role,
-                    api_key_hash=hash_api_key(key) if key else None,
                     status="active")
         session.add(user)
         session.flush()
         for did in dept_ids:
             session.add(UserDepartment(user_id=user.id, department_id=did))
+        key = issue_user_key(session, user) if body.get("generate_key") else None
         session.commit()
         result = {"user": {"id": user.id, "username": user.username, "role": user.role}}
         if key:
-            result["key"] = key  # 明文只显示一次
+            result["key"] = key
         return result
 
 
@@ -826,7 +855,10 @@ def delete_user(uid: int, payload: dict = Depends(_auth_header)):
         user = _visible_user_or_403(session, payload, uid)
         old_name = user.username
         user.is_deleted = True
-        user.api_key_hash = None
+        from docspace.credentials import revoke_user_key
+        revoke_user_key(session, user)
+        from docspace.models import AccountSession
+        session.query(AccountSession).filter(AccountSession.user_id == uid).delete()
         # 释放原用户名（截断防超 String(128)）
         new_name = f"{old_name}__deleted_{user.id}"
         user.username = new_name[:128]
@@ -837,16 +869,40 @@ def delete_user(uid: int, payload: dict = Depends(_auth_header)):
 
 
 @router.post("/users/{uid}/key")
-def generate_key(uid: int, payload: dict = Depends(_auth_header)):
-    from docspace.security import generate_api_key, hash_api_key
+def generate_key(uid: int, response: Response, payload: dict = Depends(_auth_header)):
+    response.headers["Cache-Control"] = "no-store"
+    from docspace.credentials import issue_user_key
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         user = _visible_user_or_403(session, payload, uid)
-        key = generate_api_key()
-        user.api_key_hash = hash_api_key(key)
+        # 锁定用户，确保并发重新生成的密文与索引始终一致。
+        session.refresh(user, with_for_update=True)
+        if user.is_deleted:
+            raise HTTPException(404, "用户不存在")
+        key = issue_user_key(session, user)
         session.commit()
-        return {"key": key, "username": user.username}  # 明文只显示一次
+        return {"key": key, "username": user.username}
+
+
+@router.get("/users/{uid}/key")
+def view_key(uid: int, response: Response, payload: dict = Depends(_auth_header)):
+    from docspace.credentials import read_user_key
+    response.headers["Cache-Control"] = "no-store"
+    with session_scope() as session:
+        if uid == payload.get("user_id") and payload.get("role") == "admin":
+            user = session.get(User, uid)
+        else:
+            user = _visible_user_or_403(session, payload, uid)
+        if user.status != "active":
+            raise HTTPException(403, "账号已停用")
+        try:
+            key = read_user_key(session, user)
+        except RuntimeError:
+            raise HTTPException(503, "密钥服务不可用，请检查加密配置") from None
+        if not key:
+            raise HTTPException(404, "密钥已吊销或尚未生成")
+        return {"key": key, "username": user.username}
 
 
 @router.delete("/users/{uid}/key")
@@ -854,7 +910,8 @@ def revoke_key(uid: int, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         user = _visible_user_or_403(session, payload, uid)
-        user.api_key_hash = None
+        from docspace.credentials import revoke_user_key
+        revoke_user_key(session, user)
         session.commit()
         return {"ok": True, "username": user.username}
 
@@ -878,7 +935,12 @@ def patch_user(uid: int, body: dict, payload: dict = Depends(_auth_header)):
         if new_role != user.role and payload.get("role") not in ("admin", "vendor_admin"):
             raise HTTPException(status_code=403, detail="仅超管可调整角色")
         if "status" in body:
+            if body["status"] not in ("active", "disabled"):
+                raise HTTPException(400, "不支持的账号状态")
             user.status = body["status"]
+        if user.status != "active" or new_role != user.role:
+            from docspace.models import AccountSession
+            session.query(AccountSession).filter(AccountSession.user_id == uid).delete()
         if "username" in body:
             name = (body["username"] or "").strip()
             if not name:
@@ -1509,12 +1571,25 @@ def list_qualifications_admin(page: int = 1, page_size: int = 10,
 @router.post("/qualifications/parse")
 async def parse_qualification_upload(file: UploadFile = File(...),
                                      payload: dict = Depends(_auth_header)):
-    """手动上传解析预填：图片 → OCR→LLM/VLM 兜底 → 预填字段（不落库）。"""
+    """手动上传解析预填：图片 → OCR→LLM/VLM 兜底 → 预填字段（不落库）。
+
+    支持 svg（矢量资质文件常用）：先按原尺寸转位图再识别（OCR/VLM 都不认 svg）。
+    """
+    from docspace import formats
     from docspace.qualifications import parse_image_qualification
 
     _tenant_or_403(payload)
-    data = await file.read()
+    data = await _read_upload_limited(file)
     mime = file.content_type or "image/png"
+    fmt = formats.of(file.filename or "")
+    if fmt in formats.NEEDS_RASTER:
+        from docspace.pipeline.vector import to_png
+
+        png = to_png(fmt, data)
+        if png is None:
+            raise HTTPException(status_code=400,
+                                detail="矢量图解析失败（无法转换为图片），请改用 png/jpg 上传")
+        data, mime = png, "image/png"
     prefilled = parse_image_qualification(data, mime)
     return {"prefilled": prefilled}
 
@@ -1532,7 +1607,7 @@ async def create_qualification(file: UploadFile = File(...),
     from docspace.services import ingest_document
 
     tenant_id = _tenant_or_403(payload)
-    data = await file.read()
+    data = await _read_upload_limited(file)
     fname = file.filename or "资质.png"
     if not name.strip():
         raise HTTPException(status_code=400, detail="名称不能为空")

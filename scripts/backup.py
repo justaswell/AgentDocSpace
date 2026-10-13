@@ -33,17 +33,22 @@ def _minio_dump(dest: Path) -> dict:
     client = Minio(settings.minio_endpoint, access_key=settings.minio_access_key,
                    secret_key=settings.minio_secret_key, secure=settings.minio_secure)
     counts: dict[str, int] = {}
-    for bucket in client.list_buckets():
-        if not bucket.name.startswith("docspace-t"):
-            continue  # 只备份 docspace 租户桶
-        bdir = dest / bucket.name
+    if settings.minio_bucket:
+        buckets = [settings.minio_bucket]
+        prefix = settings.minio_key_prefix.strip("/")
+        prefix = f"{prefix}/" if prefix else "t"
+    else:
+        buckets = [b.name for b in client.list_buckets() if b.name.startswith("docspace-t")]
+        prefix = ""
+    for bucket in buckets:
+        bdir = dest / bucket
         n = 0
-        for obj in client.list_objects(bucket.name, recursive=True):
+        for obj in client.list_objects(bucket, prefix=prefix, recursive=True):
             target = bdir / obj.object_name
             target.parent.mkdir(parents=True, exist_ok=True)
-            client.fget_object(bucket.name, obj.object_name, str(target))
+            client.fget_object(bucket, obj.object_name, str(target))
             n += 1
-        counts[bucket.name] = n
+        counts[bucket] = n
     return counts
 
 

@@ -7,6 +7,7 @@ services:
       MYSQL_USER: ${MYSQL_USER:-docspace}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?必须设置}
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    restart: unless-stopped
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -16,8 +17,12 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio
+    # MinIO 已停止维护（2025-12 维护模式、2026-02 上游归档），官方入口无法拉取。
+    # 这里默认使用 API/数据格式兼容的社区维护分支 pgsty/silo（固定已验证版本）。
+    # 如已有可用的 MinIO 镜像，可在 .env 里用 MINIO_IMAGE 覆盖。
+    image: ${MINIO_IMAGE:-pgsty/silo:RELEASE.2026-09-16T00-00-00Z}
     command: server /data --console-address ":9001"
+    restart: unless-stopped
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-docspace}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?必须设置}
@@ -38,7 +43,15 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    restart: unless-stopped
+    # 用 env_file 注入 .env（而不是挂载成 /app/.env）：
+    # pydantic-settings 默认 extra=forbid，直接读 .env 会把 MYSQL_*/MINIO_*/TZ 等
+    # compose 专用键当成非法字段报错；以环境变量注入时，非 DOCSPACE_ 前缀的键会被忽略。
+    env_file:
+      - .env
     environment:
+      # 生产模式：关闭 /docs、/redoc、/openapi.json，并强制校验 ADMIN_SECRET
+      DOCSPACE_ENV: ${DOCSPACE_ENV:-production}
       DOCSPACE_DB_URL: mysql+pymysql://${MYSQL_USER:-docspace}:${MYSQL_PASSWORD:?}@mysql:3306/${MYSQL_DATABASE:-docspace}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
@@ -61,6 +74,8 @@ services:
       DOCSPACE_VISION_BASE_URL: ${DOCSPACE_VISION_BASE_URL:-}
       DOCSPACE_VISION_API_KEY: ${DOCSPACE_VISION_API_KEY:-}
       DOCSPACE_VISION_MODEL: ${DOCSPACE_VISION_MODEL:-qwen-vl-max}
+      # 厂商权限开关（默认 false=受限代管）
+      DOCSPACE_VENDOR_FULL_ACCESS: ${DOCSPACE_VENDOR_FULL_ACCESS:-false}
       # 时区：容器默认 UTC，会让「资质有效期」判定与日志时间比本地少 8 小时
       # （每天 00:00-08:00 之间到期的证书会被判为未过期）
       TZ: ${TZ:-Asia/Shanghai}
@@ -78,6 +93,8 @@ services:
       - "${DOCSPACE_ACCOUNT_PORT:-54933}:8082"
     volumes:
       - views_data:/data/views
+      # 备份持久化到宿主机 deploy/backups（容器内 /data/backups）
+      - ./backups:/data/backups
 
 volumes:
   mysql_data:

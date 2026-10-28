@@ -40,7 +40,8 @@ COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 # 删除 nginx 默认站点模板（避免与 conf.d/default.conf 冲突）
 RUN rm -f /etc/nginx/sites-enabled/default
 COPY deploy/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Windows 检出/拷贝可能带 CRLF，会让 shebang 变成 /bin/sh\r 直接 exec 失败，这里统一转 LF
+RUN sed -i 's/\r$//' /entrypoint.sh /etc/nginx/conf.d/default.conf && chmod +x /entrypoint.sh
 
 EXPOSE 80
 CMD ["/entrypoint.sh"]

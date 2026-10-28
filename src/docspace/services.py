@@ -102,6 +102,10 @@ def _ingest_native_text(session: Session, doc: Document, data: bytes) -> None:
     """txt/md：原生文本直通（M1 行为，视图文件=原始文本，line_count=split 元素数）。"""
     text = data.decode("utf-8", errors="replace")
     lines = text.split("\n")
+    # 末尾换行会 split 出一个空元素，去掉它以对齐 _write_view 的「行数=\n 个数」口径。
+    # 否则 total_lines 比实际可读行数多 1，read 会在末页边界误报截断（next_offset 越界）。
+    if lines and lines[-1] == "":
+        lines.pop()
     view_path = _view_path(doc.id)
     view_path.parent.mkdir(parents=True, exist_ok=True)
     view_path.write_text(text, encoding="utf-8")
@@ -879,10 +883,14 @@ def read_doc(session: Session, user: UserContext, path: str,
         }
     total_lines = sum(v.line_count for v in views)
     start = offset or 0
-    requested = total_lines - start if limit is None else limit
+    # 实际剩余行数：limit 大于剩余时按剩余读，避免「误报截断」与 next_offset 越界
+    # （原实现以用户传入的 limit 作 requested，传大值时会报 truncated 且 next_offset
+    #   指向文档外；传小值时又漏判截断，agent 按 next_offset 续读会漏数据）
+    remaining = max(total_lines - start, 0)
+    requested = remaining if limit is None else min(limit, remaining)
     # 改动 9 安全带：单次返回硬上限（显式传大 limit 同样截断）
     count = min(requested, settings.max_read_lines)
-    truncated = count < requested
+    truncated = count < remaining
     lines = _read_view_lines(view_path, start, count)
     first = views[0]
     assets = (session.query(DocumentAsset)

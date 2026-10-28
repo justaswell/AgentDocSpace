@@ -80,8 +80,8 @@ def test_read_offset_limit(seeded_docs):
     ctx = _ctx(seeded_docs, "tech_key")
     with session_scope() as session:
         result = read_doc(session, ctx, "技术部/项目/方案.md", offset=0, limit=3)
-    # "# 技术方案\n\n第一章\n第二章\n"*60 实际 split 为 241 行（块尾 \n 与下块头相接）
-    assert result["total_lines"] == 241
+    # "# 技术方案\n\n第一章\n第二章\n"*60 = 240 行（60×4）；末尾换行不算独立空行
+    assert result["total_lines"] == 240
     assert len(result["lines"]) == 3
 
 

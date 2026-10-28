@@ -58,3 +58,34 @@ async def test_search_cache_hit(seeded, monkeypatch):
     await _search(seeded, query="MySQL")
     await _search(seeded, query="MySQL")
     assert calls["n"] == 1  # 第二次命中缓存，未再扫描
+
+
+async def test_search_cache_scoped_by_filters(seeded, monkeypatch):
+    """缓存 key 必须包含 dept/path：范围限定不得复用全量缓存结果。
+
+    回归背景：key 仅含 (tenant, query, regex, scope) 时，先做全量搜索、
+    再做范围限定会直接命中全量缓存，导致 dept/path 过滤形同虚设。
+    """
+    import docspace.search as search_mod
+    from docspace.search_cache import _cache
+
+    _cache.clear()
+    calls = {"n": 0}
+    real = search_mod.search_docs
+
+    def spy(*a, **kw):
+        calls["n"] += 1
+        return real(*a, **kw)
+
+    monkeypatch.setattr(search_mod, "search_docs", spy)
+
+    full = await _search(seeded, query="MySQL")
+    assert len(full["matches"]) == 1
+
+    other_dept = await _search(seeded, query="MySQL", dept="不存在的部门")
+    assert other_dept["matches"] == []
+
+    other_path = await _search(seeded, query="MySQL", path="不存在的目录")
+    assert other_path["matches"] == []
+
+    assert calls["n"] == 3  # 三次不同范围，均应真实扫描

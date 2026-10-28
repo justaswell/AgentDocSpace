@@ -15,7 +15,8 @@ sudo bash oneclick.sh --public-host <服务器公网IP或域名> --mcp-port 5493
 生成强随机 `.env` → 构建镜像 → 启动 MySQL/MinIO → 幂等建表 →
 创建必要基线数据（租户/初始超管/共享区/资质库，**不建演示数据**）→ 启动应用 → 健康检查。
 
-- 端口冲突时手动指定：`--mcp-port 8080 --account-port 8081`（管理后台 `--admin-port` 仅绑回环）
+- 端口冲突时手动指定：`--mcp-port 8080 --account-port 8081`；后台绑定地址用 `--admin-host`（默认 `127.0.0.1`）
+- 三个端口也都可以直接写在 `.env`（`DOCSPACE_PORT` / `DOCSPACE_ADMIN_PORT=绑定地址:端口` / `DOCSPACE_ACCOUNT_PORT`），重跑脚本会原样保留
 - 只想体检不改动：`sudo bash oneclick.sh --check`
 - 升级重跑：`sudo bash oneclick.sh --public-host <原地址>`（复用 `.env` 与数据卷）
 - 初始凭据写入 `deploy/.deploy-credentials`（600），包含后台账号与 MCP Key
@@ -51,7 +52,8 @@ docker compose up -d docspace
 
 > 安全说明：54930 端口（`DOCSPACE_PORT`）只代理 `/mcp` 与 `/assets/`，不含管理后台 `/api`；
 > 管理后台在 54932（`DOCSPACE_ADMIN_PORT`，默认 `127.0.0.1`）。确需公网直连后台时，
-> 将 `DOCSPACE_ADMIN_PORT` 改为 `0.0.0.0:54932`，并到 `deploy/nginx.conf` 管理后台 server 配置 IP 白名单。
+> 把 `DOCSPACE_ADMIN_PORT` 改为 `0.0.0.0:54932`（或加 `--admin-host 0.0.0.0`），并到
+> `deploy/nginx.conf` 管理后台 server 配置 IP 白名单。该设置重跑脚本不会被改回。
 
 ## 初始化
 

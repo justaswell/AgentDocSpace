@@ -29,6 +29,8 @@ LOG_FILE="$DEPLOY_DIR/oneclick-$(date +%Y%m%d-%H%M%S).log"
 # ---------------------------- 参数默认值 ------------------------------------
 MCP_PORT=""
 ADMIN_PORT=""
+ADMIN_HOST=""
+ADMIN_BIND=""
 ACCOUNT_PORT=""
 PUBLIC_HOST=""
 ADMIN_USER=""
@@ -87,7 +89,8 @@ AgentDocSpace 一键部署（Linux + Docker）
 选项:
   --public-host HOST        对外访问的 IP 或域名（默认自动探测公网 IP）
   --mcp-port PORT           MCP + 资源通道端口（默认 54930；冲突时手动指定）
-  --admin-port PORT         管理后台端口，仅绑定 127.0.0.1（默认 54932）
+  --admin-port PORT         管理后台端口（默认 54932）
+  --admin-host HOST         管理后台绑定地址（默认 127.0.0.1；公网直连设 0.0.0.0）
   --account-port PORT       普通用户站点端口（默认 54933）
   --admin-user NAME         初始超管用户名（默认 ry19）
   --admin-password PASS     初始超管密码（默认自动生成；显式传入时同步重置已存在超管的密码）
@@ -112,6 +115,8 @@ AgentDocSpace 一键部署（Linux + Docker）
     .env 里的 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY 丢失后无法解密数据库中的 MCP 密钥，
     请务必单独备份。
   - 管理后台默认只监听 127.0.0.1，公网访问请用 SSH 隧道（脚本会打印命令）。
+  - 三个端口也可直接写在 deploy/.env（DOCSPACE_PORT / DOCSPACE_ADMIN_PORT=绑定地址:端口 /
+    DOCSPACE_ACCOUNT_PORT），重跑脚本会原样保留；命令行参数优先于 .env。
 EOF
 }
 
@@ -124,6 +129,7 @@ while [[ $# -gt 0 ]]; do
     --public-host)     need_val "$@"; PUBLIC_HOST="$2"; shift 2 ;;
     --mcp-port)        need_val "$@"; MCP_PORT="$2"; shift 2 ;;
     --admin-port)      need_val "$@"; ADMIN_PORT="$2"; shift 2 ;;
+    --admin-host)      need_val "$@"; ADMIN_HOST="$2"; shift 2 ;;
     --account-port)    need_val "$@"; ACCOUNT_PORT="$2"; shift 2 ;;
     --admin-user)      need_val "$@"; ADMIN_USER="$2"; shift 2 ;;
     --admin-password)  need_val "$@"; ADMIN_PASSWORD="$2"; RESET_ADMIN_PASSWORD=1; shift 2 ;;
@@ -153,15 +159,24 @@ done
 
 # 体检前先把端口补成最终值（命令行 > .env > 默认），否则 check_ports 拿不到值
 load_ports_from_env() {
+  local cur
   if [[ -z "$MCP_PORT" ]]; then
     MCP_PORT="$(env_get DOCSPACE_PORT)"; MCP_PORT="${MCP_PORT:-54930}"
   fi
+
+  # 管理后台：端口与绑定地址分开处理，避免把 .env 里配的 0.0.0.0 覆盖回 127.0.0.1
+  # 优先级：命令行 --admin-host > .env 中已有的 host > 默认 127.0.0.1
+  cur="$(env_get DOCSPACE_ADMIN_PORT)"
+  if [[ -z "$ADMIN_HOST" && -n "$cur" && "$cur" == *:* ]]; then
+    ADMIN_HOST="${cur%%:*}"
+  fi
+  ADMIN_HOST="${ADMIN_HOST:-127.0.0.1}"
   if [[ -z "$ADMIN_PORT" ]]; then
-    local cur
-    cur="$(env_get DOCSPACE_ADMIN_PORT)"
     ADMIN_PORT="${cur##*:}"
     ADMIN_PORT="${ADMIN_PORT:-54932}"
   fi
+  ADMIN_BIND="${ADMIN_HOST}:${ADMIN_PORT}"
+
   if [[ -z "$ACCOUNT_PORT" ]]; then
     ACCOUNT_PORT="$(env_get DOCSPACE_ACCOUNT_PORT)"; ACCOUNT_PORT="${ACCOUNT_PORT:-54933}"
   fi
@@ -754,13 +769,19 @@ prepare_env() {
   mysql_user="$(env_get MYSQL_USER)"; mysql_user="${mysql_user:-docspace}"
   minio_user="$(env_get MINIO_ROOT_USER)"; minio_user="${minio_user:-docspace}"
 
-  # 端口：命令行 > 已有 .env > 默认
+  # 端口：命令行 > 已有 .env > 默认（load_ports_from_env 通常已算好，这里兜底）
   if [[ -z "$MCP_PORT" ]]; then
     MCP_PORT="$(env_get DOCSPACE_PORT)"; MCP_PORT="${MCP_PORT:-54930}"
   fi
   if [[ -z "$ADMIN_PORT" ]]; then
-    cur="$(env_get DOCSPACE_ADMIN_PORT)"; ADMIN_PORT="${cur##*:}"; ADMIN_PORT="${ADMIN_PORT:-54932}"
+    ADMIN_PORT="$(env_get DOCSPACE_ADMIN_PORT)"; ADMIN_PORT="${ADMIN_PORT##*:}"; ADMIN_PORT="${ADMIN_PORT:-54932}"
   fi
+  if [[ -z "$ADMIN_HOST" ]]; then
+    cur="$(env_get DOCSPACE_ADMIN_PORT)"
+    if [[ -n "$cur" && "$cur" == *:* ]]; then ADMIN_HOST="${cur%%:*}"; fi
+  fi
+  ADMIN_HOST="${ADMIN_HOST:-127.0.0.1}"
+  ADMIN_BIND="${ADMIN_HOST}:${ADMIN_PORT}"
   if [[ -z "$ACCOUNT_PORT" ]]; then
     ACCOUNT_PORT="$(env_get DOCSPACE_ACCOUNT_PORT)"; ACCOUNT_PORT="${ACCOUNT_PORT:-54933}"
   fi
@@ -827,7 +848,7 @@ prepare_env() {
   env_set DOCSPACE_SEED_VENDOR_PASSWORD "$vendor_pass"
   env_set DOCSPACE_VENDOR_FULL_ACCESS "$(env_get DOCSPACE_VENDOR_FULL_ACCESS || true)"
   env_set DOCSPACE_PORT "$MCP_PORT"
-  env_set DOCSPACE_ADMIN_PORT "127.0.0.1:${ADMIN_PORT}"
+  env_set DOCSPACE_ADMIN_PORT "$ADMIN_BIND"
   env_set DOCSPACE_ACCOUNT_PORT "$ACCOUNT_PORT"
   env_set DOCSPACE_ACCOUNT_REGISTRATION_ENABLED "$(env_get DOCSPACE_ACCOUNT_REGISTRATION_ENABLED || true)"
   env_set DOCSPACE_ACCOUNT_TENANT_ID "$existing_tenant"
@@ -850,7 +871,7 @@ prepare_env() {
   [[ -n "$(env_get DOCSPACE_VISION_MODEL)" ]] || env_set DOCSPACE_VISION_MODEL qwen-vl-max
 
   chmod 600 "$ENV_FILE"
-  ok ".env 已就绪（600）：MCP $MCP_PORT / 后台 127.0.0.1:$ADMIN_PORT / 用户站点 $ACCOUNT_PORT"
+  ok ".env 已就绪（600）：MCP $MCP_PORT / 后台 $ADMIN_BIND / 用户站点 $ACCOUNT_PORT"
 
   if [[ "$ADMIN_PASSWORD" == "Tzdx*%!2023" ]]; then
     warn "初始超管密码是仓库公开默认值，强烈建议改用 --admin-password 指定强密码"
@@ -1060,6 +1081,21 @@ write_credentials() {
   手动备份：cd $DEPLOY_DIR && docker compose exec -T docspace python -m scripts.backup --outdir /data/backups"
   fi
 
+  local admin_block
+  if [[ "$ADMIN_HOST" == "0.0.0.0" ]]; then
+    admin_block="管理后台（公网开放）：
+  URL: http://${PUBLIC_HOST}:${ADMIN_PORT}
+  用户名: ${ADMIN_USER}
+  密码: ${ADMIN_PASSWORD}${pw_note}"
+  else
+    admin_block="管理后台（仅本机回环，不对外暴露）：
+  URL: http://127.0.0.1:${ADMIN_PORT}
+  SSH 隧道: ssh -L ${ADMIN_PORT}:127.0.0.1:${ADMIN_PORT} <用户>@${PUBLIC_HOST}
+  本机访问: http://localhost:${ADMIN_PORT}
+  用户名: ${ADMIN_USER}
+  密码: ${ADMIN_PASSWORD}${pw_note}"
+  fi
+
   umask 077
   cat >"$CRED_FILE" <<EOF
 # AgentDocSpace 初始凭据（$(date '+%F %T') 生成，权限 600）
@@ -1069,12 +1105,7 @@ write_credentials() {
   id: ${TENANT_ID:-(未初始化)}
   名称: ${TENANT_NAME}
 
-管理后台（仅本机回环，不对外暴露）：
-  URL: http://127.0.0.1:${ADMIN_PORT}
-  SSH 隧道: ssh -L ${ADMIN_PORT}:127.0.0.1:${ADMIN_PORT} <用户>@${PUBLIC_HOST}
-  本机访问: http://localhost:${ADMIN_PORT}
-  用户名: ${ADMIN_USER}
-  密码: ${ADMIN_PASSWORD}${pw_note}
+${admin_block}
 
 MCP（agent 接入）：
   URL: http://${PUBLIC_HOST}:${MCP_PORT}/mcp
@@ -1118,15 +1149,28 @@ EOF
 
 print_summary() {
   local plan="首次部署"
+  local admin_lines ports_line admin_tip ufw_extra=""
   if [[ "${INITIAL_ENV_EXISTED:-0}" -eq 1 ]]; then
     plan="升级/重启"
   fi
+
+  if [[ "$ADMIN_HOST" == "0.0.0.0" ]]; then
+    admin_lines="  管理后台      http://${PUBLIC_HOST}:${ADMIN_PORT}   （已对公网开放）"
+    ports_line="  1. 云安全组/防火墙放行 TCP ${MCP_PORT}、${ACCOUNT_PORT} 与 ${ADMIN_PORT}"
+    admin_tip="  2. 管理后台已开放公网（${ADMIN_PORT}），建议在安全组限定来源 IP"
+    ufw_extra=" 与 ufw allow ${ADMIN_PORT}/tcp"
+  else
+    admin_lines="  管理后台      http://127.0.0.1:${ADMIN_PORT}   （仅本机；远程用 SSH 隧道）
+                ssh -L ${ADMIN_PORT}:127.0.0.1:${ADMIN_PORT} <用户>@${PUBLIC_HOST}"
+    ports_line="  1. 云安全组/防火墙放行 TCP ${MCP_PORT} 与 ${ACCOUNT_PORT}"
+    admin_tip="  2. 管理后台端口 ${ADMIN_PORT} 不要对公网放行（当前只绑 127.0.0.1）"
+  fi
+
   cat <<EOF
 
 $(printf '%s' "$C_GRN")================ 部署完成（${plan}） ================$(printf '%s' "$C_RST")
 
-  管理后台      http://127.0.0.1:${ADMIN_PORT}   （仅本机；远程用 SSH 隧道）
-                ssh -L ${ADMIN_PORT}:127.0.0.1:${ADMIN_PORT} <用户>@${PUBLIC_HOST}
+${admin_lines}
   MCP 端点      http://${PUBLIC_HOST}:${MCP_PORT}/mcp
   用户站点      http://${PUBLIC_HOST}:${ACCOUNT_PORT}
   初始凭据      ${CRED_FILE}（600，含超管密码与 MCP Key）
@@ -1135,14 +1179,14 @@ $(printf '%s' "$C_GRN")================ 部署完成（${plan}） ==============
   部署日志      ${LOG_FILE}
 
 $(printf '%s' "$C_YEL")上线前请确认：$(printf '%s' "$C_RST")
-  1. 云安全组/防火墙放行 TCP ${MCP_PORT} 与 ${ACCOUNT_PORT}
-  2. 管理后台端口 ${ADMIN_PORT} 不要对公网放行（脚本只绑 127.0.0.1）
+${ports_line}
+${admin_tip}
   3. 备份 .env（尤其 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY），丢失无法恢复 MCP 密钥
   4. 首次登录后尽快改掉初始超管密码，并在后台核对用户与部门
 EOF
 
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    warn "检测到 ufw 已启用：请手动执行 ufw allow ${MCP_PORT}/tcp 与 ufw allow ${ACCOUNT_PORT}/tcp"
+    warn "检测到 ufw 已启用：请手动执行 ufw allow ${MCP_PORT}/tcp 与 ufw allow ${ACCOUNT_PORT}/tcp${ufw_extra}"
   fi
 }
 

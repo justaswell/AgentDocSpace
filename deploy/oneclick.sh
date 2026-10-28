@@ -76,8 +76,9 @@ warn() { printf '%s[WARN]%s %s\n' "$C_YEL" "$C_RST" "$*"; WARN_COUNT=$((WARN_COU
 fail() { printf '%s[FAIL]%s %s\n' "$C_RED" "$C_RST" "$*"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 die()  { printf '%s[ERROR]%s %s\n' "$C_RED" "$C_RST" "$*" >&2; exit 1; }
 
-exec > >(tee -a "$LOG_FILE") 2>&1
-trap 'ec=$?; printf "\n%s[ERROR]%s 第 %s 行执行失败（退出码 %s）。完整日志：%s\n" "$C_RED" "$C_RST" "$LINENO" "$ec" "$LOG_FILE" >&2' ERR
+# 日志落盘开关：--help / --check 不写任何文件，故只在正式部署流程中打开
+LOG_ACTIVE=0
+trap 'ec=$?; m="第 ${LINENO} 行执行失败（退出码 ${ec}）。"; if [[ "${LOG_ACTIVE:-0}" -eq 1 ]]; then m="${m}完整日志：${LOG_FILE}"; fi; printf "\n%s[ERROR]%s %s\n" "$C_RED" "$C_RST" "$m" >&2' ERR
 
 usage() {
   cat <<'EOF'
@@ -156,6 +157,12 @@ for p in "$MCP_PORT" "$ADMIN_PORT" "$ACCOUNT_PORT"; do
     die "端口超出范围 1-65535：$p"
   fi
 done
+
+# --help 在解析阶段已直接退出；--check 承诺「不写文件」，因此两者都不落盘
+if [[ "$CHECK_ONLY" -ne 1 ]]; then
+  exec > >(tee -a "$LOG_FILE") 2>&1
+  LOG_ACTIVE=1
+fi
 
 # 体检前先把端口补成最终值（命令行 > .env > 默认），否则 check_ports 拿不到值
 load_ports_from_env() {
@@ -1193,7 +1200,11 @@ EOF
 # ---------------------------- 主流程 ----------------------------------------
 info "AgentDocSpace 一键部署 $(date '+%F %T')"
 info "项目目录：$APP_DIR"
-info "日志文件：$LOG_FILE"
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  info "只体检模式：不安装、不启动、不写日志文件"
+else
+  info "日志文件：$LOG_FILE"
+fi
 
 load_ports_from_env
 INITIAL_ENV_EXISTED=0

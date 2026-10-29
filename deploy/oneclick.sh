@@ -540,11 +540,32 @@ run_checks() {
 
 # ---------------------------- 安装依赖 --------------------------------------
 install_base_packages() {
-  info "安装基础依赖（apt）..."
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq || die "apt-get update 失败"
-  apt-get install -y -qq ca-certificates curl gnupg lsb-release openssl iproute2 >/dev/null \
-    || die "基础依赖安装失败"
+  # 只补齐缺失的命令；齐全则直接跳过。
+  # 这样在非 Debian 系（CentOS/RHEL/openEuler 等）上，只要命令已存在就不会去调不存在的包管理器。
+  local need=()
+  command -v curl    >/dev/null 2>&1 || need+=(curl)
+  command -v openssl >/dev/null 2>&1 || need+=(openssl)
+  command -v ss      >/dev/null 2>&1 || need+=(ss)
+  if [[ ${#need[@]} -eq 0 ]]; then
+    ok "基础依赖齐全（curl/openssl/ss），跳过安装"
+    return 0
+  fi
+
+  info "安装基础依赖（缺少：${need[*]}）..."
+  if command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || die "apt-get update 失败"
+    apt-get install -y -qq ca-certificates curl gnupg lsb-release openssl iproute2 >/dev/null \
+      || die "基础依赖安装失败"
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y ca-certificates curl gnupg2 openssl iproute >/dev/null \
+      || die "基础依赖安装失败（dnf），请手动安装：${need[*]}"
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y ca-certificates curl gnupg2 openssl iproute >/dev/null \
+      || die "基础依赖安装失败（yum），请手动安装：${need[*]}"
+  else
+    die "无法识别包管理器（apt-get/dnf/yum 均不可用），请手动安装：${need[*]}"
+  fi
   ok "基础依赖就绪"
 }
 
@@ -1154,9 +1175,30 @@ EOF
   ok "备份任务已安装（/etc/cron.d/docspace-backup），输出 $DEPLOY_DIR/backups"
 }
 
+# 按实际启用的防火墙给出放行命令：Debian 系多为 ufw，CentOS/RHEL 系多为 firewalld
+print_firewall_hint() {
+  local -a ports=("$MCP_PORT" "$ACCOUNT_PORT")
+  if [[ "$ADMIN_HOST" == "0.0.0.0" ]]; then
+    ports+=("$ADMIN_PORT")
+  fi
+
+  local cmd="" p
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    for p in "${ports[@]}"; do cmd+="ufw allow ${p}/tcp; "; done
+    warn "检测到 ufw 已启用：请手动执行 ${cmd%; }"
+    return 0
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -qx "running"; then
+    for p in "${ports[@]}"; do cmd+="firewall-cmd --permanent --add-port=${p}/tcp; "; done
+    warn "检测到 firewalld 已启用：请手动执行 ${cmd%; }；然后执行 firewall-cmd --reload"
+    return 0
+  fi
+}
+
 print_summary() {
   local plan="首次部署"
-  local admin_lines ports_line admin_tip ufw_extra=""
+  local admin_lines ports_line admin_tip
   if [[ "${INITIAL_ENV_EXISTED:-0}" -eq 1 ]]; then
     plan="升级/重启"
   fi
@@ -1165,7 +1207,6 @@ print_summary() {
     admin_lines="  管理后台      http://${PUBLIC_HOST}:${ADMIN_PORT}   （已对公网开放）"
     ports_line="  1. 云安全组/防火墙放行 TCP ${MCP_PORT}、${ACCOUNT_PORT} 与 ${ADMIN_PORT}"
     admin_tip="  2. 管理后台已开放公网（${ADMIN_PORT}），建议在安全组限定来源 IP"
-    ufw_extra=" 与 ufw allow ${ADMIN_PORT}/tcp"
   else
     admin_lines="  管理后台      http://127.0.0.1:${ADMIN_PORT}   （仅本机；远程用 SSH 隧道）
                 ssh -L ${ADMIN_PORT}:127.0.0.1:${ADMIN_PORT} <用户>@${PUBLIC_HOST}"
@@ -1192,9 +1233,7 @@ ${admin_tip}
   4. 首次登录后尽快改掉初始超管密码，并在后台核对用户与部门
 EOF
 
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    warn "检测到 ufw 已启用：请手动执行 ufw allow ${MCP_PORT}/tcp 与 ufw allow ${ACCOUNT_PORT}/tcp${ufw_extra}"
-  fi
+  print_firewall_hint
 }
 
 # ---------------------------- 主流程 ----------------------------------------

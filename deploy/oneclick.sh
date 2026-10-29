@@ -1236,6 +1236,32 @@ EOF
   print_firewall_hint
 }
 
+# 解析 compose 项目名（容器/卷/网络前缀）。docker-compose.yml 已写死
+# name: ${COMPOSE_PROJECT_NAME:-agentdocspace-deploy}；老部署此前项目名取目录名（deploy），
+# 直接切到新名字会新建一套空卷、旧数据像「消失」了，所以检测到旧卷就沿用 deploy。
+# 结果写回 .env，这样摘要里打印的 `docker compose ...` 手工命令也落在同一个项目上。
+resolve_compose_project() {
+  local cur="${COMPOSE_PROJECT_NAME:-}"
+  if [[ -z "$cur" ]]; then
+    cur="$(env_get COMPOSE_PROJECT_NAME)"
+  fi
+  if [[ -z "$cur" ]]; then
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 \
+       && docker volume ls -q 2>/dev/null | grep -qx 'deploy_mysql_data'; then
+      cur=deploy
+      info "检测到旧版数据卷 deploy_mysql_data，compose 项目名沿用 deploy（数据不动）"
+    else
+      cur=agentdocspace-deploy
+    fi
+  fi
+  COMPOSE_PROJECT_NAME="$cur"
+  export COMPOSE_PROJECT_NAME
+  if [[ "$CHECK_ONLY" -ne 1 ]]; then
+    env_set COMPOSE_PROJECT_NAME "$cur"
+  fi
+  ok "compose 项目名：${cur}"
+}
+
 # ---------------------------- 主流程 ----------------------------------------
 info "AgentDocSpace 一键部署 $(date '+%F %T')"
 info "项目目录：$APP_DIR"
@@ -1246,6 +1272,7 @@ else
 fi
 
 load_ports_from_env
+resolve_compose_project
 INITIAL_ENV_EXISTED=0
 if [[ -f "$ENV_FILE" ]]; then
   INITIAL_ENV_EXISTED=1

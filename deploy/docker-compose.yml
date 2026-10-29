@@ -1,3 +1,11 @@
+# 固定 compose 项目名：容器名、数据卷、网络名都由它派生。
+# 不写 name 时 compose 取目录名，两个同叫 deploy 的目录（比如交付包和服务端各一份）
+# 会静默复用同一批数据卷——曾导致 E2E 实例直接接管开发库。
+# 名字必须和仓库根目录的 docker-compose.yml（项目名取自目录名 agentdocspace）区分开，
+# 否则两套栈的 mysql/minio 服务和卷会互相覆盖。
+# 旧安装可用 COMPOSE_PROJECT_NAME=deploy 覆盖，继续沿用原有 deploy_* 数据卷。
+name: ${COMPOSE_PROJECT_NAME:-agentdocspace-deploy}
+
 services:
   mysql:
     image: mysql:8.0

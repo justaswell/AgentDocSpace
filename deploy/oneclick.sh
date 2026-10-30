@@ -46,6 +46,7 @@ WITH_VENDOR=0
 RESET_ADMIN_PASSWORD=0
 WITH_BACKUP_CRON=0
 NO_NET_CHECK=0
+ENABLE_REGISTRATION=0
 
 # 命令行指定的 Docker 镜像加速源（可重复）
 REGISTRY_MIRRORS=()
@@ -101,6 +102,8 @@ AgentDocSpace 一键部署（Linux + Docker）
   --tenant-id ID            复用已有租户（多租户库升级时必须指定）
   --reset-admin-password    超管已存在时，用当前 .env 中的密码重置（慎用）
   --with-vendor             同时创建厂商账号（默认不创建）
+  --enable-registration     开放普通用户自助注册（写 DOCSPACE_ACCOUNT_REGISTRATION_ENABLED=true，
+                            注册后仍需后台「用户管理 → 注册审核」批准）
   --with-backup-cron        安装每日 03:00 备份定时任务（备份到 deploy/backups）
   --skip-build              跳过镜像构建（使用已有镜像，仅适用于升级/重启）
   --skip-init               跳过数据初始化（只建表，不建租户/超管）
@@ -140,6 +143,7 @@ while [[ $# -gt 0 ]]; do
     --tenant-id)       need_val "$@"; TENANT_ID_ARG="$2"; shift 2 ;;
     --reset-admin-password) RESET_ADMIN_PASSWORD=1; shift ;;
     --with-vendor)     WITH_VENDOR=1; shift ;;
+    --enable-registration) ENABLE_REGISTRATION=1; shift ;;
     --with-backup-cron) WITH_BACKUP_CRON=1; shift ;;
     --skip-build)      SKIP_BUILD=1; shift ;;
     --skip-init)       SKIP_INIT=1; shift ;;
@@ -1030,8 +1034,16 @@ prepare_env() {
   [[ -n "$(env_get DOCSPACE_BACKGROUND_JOBS)" ]] || env_set DOCSPACE_BACKGROUND_JOBS true
   [[ -n "$(env_get DOCSPACE_VISION_MODEL)" ]] || env_set DOCSPACE_VISION_MODEL qwen-vl-max
 
+  # --enable-registration 优先于 .env 中的既有取值（只升不降，关闭请手改 .env）
+  if [[ "$ENABLE_REGISTRATION" -eq 1 ]]; then
+    env_set DOCSPACE_ACCOUNT_REGISTRATION_ENABLED true
+  fi
+
   chmod 600 "$ENV_FILE"
   ok ".env 已就绪（600）：MCP $MCP_PORT / 后台 $ADMIN_BIND / 用户站点 $ACCOUNT_PORT"
+  if [[ "$(env_get DOCSPACE_ACCOUNT_REGISTRATION_ENABLED)" == "true" ]]; then
+    ok "自助注册已开启：http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register（仍需后台审核）"
+  fi
 
   if [[ "$ADMIN_PASSWORD" == "Tzdx*%!2023" ]]; then
     warn "初始超管密码是仓库公开默认值，强烈建议改用 --admin-password 指定强密码"

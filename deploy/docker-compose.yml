@@ -65,7 +65,10 @@ services:
       # （每天 00:00-08:00 之间到期的证书会被判为未过期）
       TZ: ${TZ:-Asia/Shanghai}
       # 单文件上传体积上限（MB，默认 50）
+      DOCSPACE_ID_NODE_ID: ${DOCSPACE_ID_NODE_ID:-0}
       DOCSPACE_MAX_UPLOAD_MB: ${DOCSPACE_MAX_UPLOAD_MB:-50}
+      DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES: ${DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES:-100}
+      DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB: ${DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB:-50}
       # QA 定时清理：多副本时只在一个副本置 true；每进程用量/配置同步/归集心跳始终运行
       DOCSPACE_BACKGROUND_JOBS: ${DOCSPACE_BACKGROUND_JOBS:-true}
     ports:

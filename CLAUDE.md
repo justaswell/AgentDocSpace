@@ -35,9 +35,10 @@ python -m scripts.backup
 python -m scripts.restore --backup <备份目录> --apply   # 默认只打印命令不执行
 python -m scripts.upgrade
 
-# 测试（无需 MySQL/MinIO：conftest 强制本地存储，各测试模块自行 sqlite init_engine）
-python -m pytest
-python -m pytest tests/test_mcp_tools.py -k search   # 单个测试
+# 测试：先读桌面环境配置，仅使用授权远端 MySQL/MinIO；默认 integration_tests
+PYTHONPATH=src:. python -m pytest -q
+python scripts/check_quality.py
+python -m mypy
 ```
 
 前端：`cd web && npm run dev`（54931 端口，`/api` 代理到后端 54930）；`npm run build` 产物 `web/dist` 由交付镜像 nginx 托管。端口标准 54930 段：本机开发后端 54930 / 前端 54931，Docker 对外默认 `DOCSPACE_PORT=54930`（只暴露 MCP + /assets），管理后台拆到 `DOCSPACE_ADMIN_PORT`（默认 `127.0.0.1:54932` → 容器 8081，nginx 双 server，勿把 /api 放回 MCP 端口）。统一启动用 `bash scripts/dev_start.sh`。
@@ -124,3 +125,7 @@ FastMCP 来自 `mcp>=1.2,<2`（**2.x 移除了 FastMCP，勿升级**），`json_
 - **容器时区**：`python:3.13-slim` 默认 UTC，会让资质 `valid_until` 判定（`admin.py` 的 `expired` 字段）与日志时间比本地少 8 小时（每天 00:00-08:00 到期的证书被判未过期）。Dockerfile 装 `tzdata` 并设 `TZ=Asia/Shanghai`，compose 可用 `TZ` 覆盖。
 
 > AI生成
+
+## m21 账户与开发规范
+
+超管只直接创建部门管理员，普通用户统一申请审核；部门管理员可审核明确授权部门的申请，不能继承共享区阅读权限作为审核权。禁止任意切换账户类型，现有账户保留。管理员密码和普通用户密码属于独立登录业务，后台密码接口拒绝普通用户。后台密码修改递增登录版本，脚本同步密钥保持稳定并可解密查看。业务采用显式服务依赖，不使用全局 ORM 事件生成密钥。应用启动只读配置，配置文件更新仅在升级命令中执行。具体检查和验收要求见 `docs/development-standards.md`。

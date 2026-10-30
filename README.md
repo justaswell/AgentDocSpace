@@ -21,6 +21,7 @@ AIGC:
 - MCP 服务：10 个工具（类 shell 读取 + 全文搜索 + 视觉理解 + 图片提取 + 资质归集 + 问答对 + 知识库写回）
 - llmwiki 知识库：`write_doc` 写回通道 + 适配版 skill 包 + WIKI 弹窗向导
 - 管理后台：文档树、用户/密钥、审计留痕、用量统计、备份恢复升级
+- 外部知识库同步：管理员个人同步密钥鉴权的 HTTP 列表/清空/批量上传接口，支持部门权限过滤及统一雪花 ID，详见 [接口说明](docs/knowledge-base-sync-api.md)
 - Docker Compose 一键私有化交付
 
 ---
@@ -88,7 +89,9 @@ API key 在管理后台「用户」页生成（或 `scripts.init_db` 打印演�
 
 ### 普通用户注册与 MCP 配置
 
-普通用户站点独立于管理后台：本机 `http://127.0.0.1:54933/register`。填写邮箱、手机号、密码并选择一个部门，超管在「用户管理 → 注册审核」批准后，用户可登录查看并复制自己的 MCP JSON。用户端没有文档或管理接口；MCP 继续按实际部门和共享区授权。首期不发送邮件/短信、不做联系方式验证，忘记密码或申请被拒绝时联系管理员。
+普通用户站点独立于管理后台：本机 `http://127.0.0.1:54933/register`。填写邮箱、手机号、密码并选择一个部门，超管或所属部门管理员在「用户管理 → 注册审核」批准后，用户可登录查看并复制自己的 MCP JSON。用户端没有文档或管理接口；MCP 继续按实际部门和共享区授权。首期不发送邮件/短信、不做联系方式验证，忘记密码或申请被拒绝时联系管理员。
+
+后台直接开户仅限超管创建部门管理员；普通用户统一通过申请审核，账户类型不提供任意切换。管理员密码用于后台登录，普通用户密码用于个人 MCP 配置站点，后台密码接口拒绝修改普通用户密码。
 
 部署配置见 [注册与密钥升级说明](docs/account-registration.md)。旧版 API Key 在 m19 升级时统一重新生成一次，需更新原客户端；停用账号不启用、无密钥或已删除账号不自动发钥。
 
@@ -411,6 +414,15 @@ docker compose exec docspace python -m scripts.upgrade
 ---
 
 ## 六、测试
+
+开发分层与质量门禁见 [开发与验收约定](docs/development-standards.md)。默认测试入口为真实远端集成测试，不运行历史 SQLite 测试。
+
+```bash
+.venv/bin/python scripts/check_quality.py
+.venv/bin/python -m mypy
+npm --prefix web run check:ui
+PYTHONPATH=src:. .venv/bin/python -m pytest -q
+```
 
 ```bash
 python -m pytest            # 全量（当前 208 passed；conftest 强制本地存储，无需 MySQL/MinIO）

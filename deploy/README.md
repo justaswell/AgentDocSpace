@@ -71,3 +71,5 @@ docker compose exec docspace python -m scripts.upgrade
 见 [`deploy/agent/`](agent/)（MCP 配置模板 + 使用指令模板）。
 
 注册和 m19 密钥升级、备份主密钥的步骤见 [注册与密钥升级说明](../docs/account-registration.md)。已有库升级前必须备份，m19 会一次性重新生成仍持有密钥的未删除用户的旧 MCP 密钥；后续重启不再次轮换。
+
+外部知识库同步使用 MySQL 中持久保存的管理员个人同步密钥，在后台「用户管理 → 我的同步密钥」查看。对外端口支持 `GET /api/sync/knowledge-bases`（含目录结构）、`POST /api/sync/knowledge-bases/{id}/clear`、`POST /api/sync/knowledge-bases/{id}/documents`；权限随所属管理员的角色和部门授权生效。部署前须停服备份并执行 m20 升级，迁移存量 ID，保留原加密主密钥；删除旧共享同步密钥配置。详见 [HTTP 接口及迁移说明](../docs/knowledge-base-sync-api.md)。

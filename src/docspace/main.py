@@ -35,6 +35,10 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
+        from docspace.db import get_engine
+        from docspace.id_migration import migrate_local_account_setting
+
+        migrate_local_account_setting(get_engine())
         from docspace.credentials import validate_credential_store
 
         validate_credential_store()
@@ -78,6 +82,34 @@ def create_app() -> FastAPI:
 
     app.include_router(registration_router)
     app.include_router(admin_router)  # /api/admin/*（注册在前，优先于 mount）
+    from docspace.knowledge_base_sync_api import SyncBoundary
+    from docspace.knowledge_base_sync_api import router as sync_router
+
+    app.include_router(sync_router)
+    app.add_middleware(SyncBoundary)
+
+    # 同步接口的校验失败不回显原始输入中的文档内容或密钥。
+    from fastapi.exception_handlers import request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request, error):
+        if (
+            request.url.path.startswith("/api/sync/")
+            or request.url.path.startswith("/api/admin/users")
+            or request.url.path == "/api/admin/password"
+        ):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": {
+                        "code": "invalid_request",
+                        "message": "请求格式不正确，请检查必填字段、类型和长度",
+                    }
+                },
+            )
+        return await request_validation_exception_handler(request, error)
 
     # VW-06: 覆盖 Server 响应头，隐藏 uvicorn 指纹
     @app.middleware("http")
@@ -100,8 +132,8 @@ def create_app() -> FastAPI:
         token 自带鉴权（时效 + 路径绑定），不走 MCP Bearer 也不走后台 JWT；
         AuthMiddleware 对 /assets/ 前缀显式放行（见 auth.py）。
         """
-        from docspace.models import Document, DocumentAsset
         from docspace.formats import SERVABLE
+        from docspace.models import DocumentAsset
         from docspace.services import verify_asset_token
         from docspace.storage import get_storage
 

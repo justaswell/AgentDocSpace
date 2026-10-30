@@ -12,10 +12,10 @@ from sqlalchemy.engine import make_url
 from docspace.config import settings
 
 
-def backup_database(output: Path) -> Path:
+def backup_database(output: Path, db_url=None) -> Path:
     import pymysql
 
-    url = make_url(settings.db_url)
+    url = make_url(db_url or settings.db_url)
     if url.get_backend_name() != "mysql" or not url.database:
         raise RuntimeError("本脚本只支持明确指定库名的 MySQL")
     connection = pymysql.connect(

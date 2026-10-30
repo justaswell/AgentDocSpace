@@ -29,3 +29,10 @@ def put(tenant_id: int, query: str, regex: bool, scope, data: dict) -> None:
         oldest = min(_cache.items(), key=lambda kv: kv[1][0])[0]
         _cache.pop(oldest, None)
     _cache[_key(tenant_id, query, regex, scope)] = (time.time(), data)
+
+
+def invalidate_tenant(tenant_id: int) -> None:
+    """文档同步后使本进程租户及厂商跨租户缓存失效。"""
+    for key in list(_cache):
+        if key[0] in (tenant_id, None):
+            _cache.pop(key, None)

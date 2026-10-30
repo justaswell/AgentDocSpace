@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
-CURRENT_VERSION = "m19"
+CURRENT_VERSION = "m21"
 
 
 def _ensure_column(engine: Engine, insp, table: str, column: str, ddl: str) -> bool:
@@ -29,11 +29,17 @@ def upgrade_engine(engine: Engine | None = None) -> str:
         from docspace.db import get_engine
 
         engine = get_engine()
+    from docspace.id_migration import IdMigrationService, migrate_local_account_setting
+    from docspace.ids import next_id
     from docspace.models import Base
+
+    migration = IdMigrationService(engine)
+    migration.migrate()  # 新 BIGINT 外键表创建前，先迁移存量 ID
 
     Base.metadata.create_all(engine)  # 新表（幂等）
     insp = inspect(engine)
     added = []
+    _ensure_column(engine, insp, "users", "auth_version", "INTEGER NOT NULL DEFAULT 0")
     if _ensure_column(engine, insp, "users", "password_hash", "TEXT NULL"):
         added.append("users.password_hash")
     if _ensure_column(engine, insp, "users", "status", "VARCHAR(20) NOT NULL DEFAULT 'active'"):
@@ -56,10 +62,10 @@ def upgrade_engine(engine: Engine | None = None) -> str:
             if not exists:
                 conn.execute(
                     text(
-                        "INSERT INTO departments (tenant_id, name, is_shared, is_qualification) "
-                        "VALUES (:t, '资质库', 0, 1)"
+                        "INSERT INTO departments (id, tenant_id, name, is_shared, is_qualification) "
+                        "VALUES (:i, :t, '资质库', 0, 1)"
                     ),
-                    {"t": tid},
+                    {"i": next_id(engine), "t": tid},
                 )
     if _ensure_column(engine, insp, "qualifications", "description", "VARCHAR(512) NULL"):
         added.append("qualifications.description")
@@ -157,6 +163,11 @@ def upgrade_engine(engine: Engine | None = None) -> str:
     from docspace.credentials import rotate_legacy_keys
 
     rotate_legacy_keys(engine)
+    from docspace.sync_credentials import initialize_sync_keys
+
+    initialize_sync_keys(engine)
+    migrate_local_account_setting(engine)
+    migration.update_local_configuration()
     with engine.begin() as conn:
         exists = conn.execute(
             text("SELECT COUNT(*) FROM schema_versions WHERE version=:v"), {"v": CURRENT_VERSION}

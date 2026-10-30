@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     # 上传体积上限（MB）：文档本体此前无任何限制（全量读进内存），
     # 与图片资产的 100 张/50MB 上限不对称，云上易被大文件打爆内存。
     max_upload_mb: int = Field(default=50, gt=0)
+    # 53 位雪花节点号；同号的多进程由 MySQL 协调，不会产生重复 ID。
+    id_node_id: int = Field(default=0, ge=0, le=63)
+    # 知识库同步：每批最多 100 个文件、解码后共 50MB；可分批上传。
+    knowledge_base_sync_max_files: int = Field(default=100, ge=1, le=1000)
+    knowledge_base_sync_max_batch_mb: int = Field(default=50, ge=1)
     # 全局定时任务开关（QA 定时清理）。用量落库、配置重载和归集心跳是
     # 每进程能力，始终运行，避免副本漏记用量或无法同步配置。
     # 单容器单进程（deploy/entrypoint.sh 使用 --workers 1）时保持 True；

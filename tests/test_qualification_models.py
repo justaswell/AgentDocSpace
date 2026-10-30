@@ -4,7 +4,7 @@ from datetime import date
 from docspace.config import settings
 from docspace.db import get_engine, init_engine, session_scope
 from docspace.models import Base, Department, Document, Qualification, Tenant
-from scripts.upgrade import upgrade_engine
+from scripts.upgrade import CURRENT_VERSION, upgrade_engine
 
 
 def _setup(tmp_path):
@@ -22,7 +22,7 @@ def _setup(tmp_path):
 def test_upgrade_adds_is_qualification_column_and_table(tmp_path):
     tid = _setup(tmp_path)
     version = upgrade_engine()
-    assert version == "m18"
+    assert version == CURRENT_VERSION
     with session_scope() as session:
         dept = session.query(Department).filter(
             Department.tenant_id == tid, Department.is_qualification.is_(True)).first()

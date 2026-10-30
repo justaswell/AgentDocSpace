@@ -29,12 +29,13 @@ def _payload(tenant_id, uid, role="admin"):
 
 def test_create_user_with_multi_departments(tmp_path):
     from docspace.admin import create_user
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Response
 
     s = _seed(tmp_path)
     try:
         create_user({"username": "张三", "role": "user",
-                     "department_ids": [1, 2]}, _payload(s["tenant_id"], s["admin_id"]))
+                     "department_ids": [1, 2]}, Response(),
+                    _payload(s["tenant_id"], s["admin_id"]))
     except HTTPException:
         pass
     with session_scope() as session:
@@ -46,10 +47,10 @@ def test_create_user_with_multi_departments(tmp_path):
 
 def test_create_user_requires_at_least_one_department(tmp_path):
     from docspace.admin import create_user
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Response
 
     s = _seed(tmp_path)
     with pytest.raises(HTTPException) as e:
         create_user({"username": "李四", "role": "user", "department_ids": []},
-                    _payload(s["tenant_id"], s["admin_id"]))
+                    Response(), _payload(s["tenant_id"], s["admin_id"]))
     assert e.value.status_code == 400

@@ -41,8 +41,10 @@ def test_upgrade_idempotent(old_db):
     from upgrade import upgrade_engine
 
     upgrade_engine(old_db)
-    upgrade_engine(old_db)  # 第二次无副作用
-    insp = inspect(old_db)
     with old_db.connect() as conn:
-        rows = conn.execute(text("SELECT COUNT(*) FROM schema_versions")).scalar()
-    assert rows == 1
+        first = conn.execute(text("SELECT COUNT(*) FROM schema_versions")).scalar()
+    upgrade_engine(old_db)  # 第二次无副作用
+    with old_db.connect() as conn:
+        second = conn.execute(text("SELECT COUNT(*) FROM schema_versions")).scalar()
+    assert first >= 1
+    assert second == first  # 幂等：重复升级不新增版本记录

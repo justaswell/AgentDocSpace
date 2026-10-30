@@ -3,6 +3,7 @@ __pycache__/
 *.bak
 .server.log
 .env
+.deploy-credentials
 .local_storage/
 .views/
 .pytest_cache/
@@ -15,6 +16,9 @@ node_modules/
 web/dist/
 
 # 生成物 / 临时文件（本地保留，不入库）
+.temp/
+# 部署包产物（由 .temp/build_package.sh 生成）
+dist/
 # AIGC 生成的设计稿（仅作视觉参照，无代码引用）
 image_generated/
 # 第三方原始 skill 包（已适配进 web/public/docspace-llmwiki-skill/）

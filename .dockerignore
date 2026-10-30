@@ -1,0 +1,31 @@
+# Docker 构建上下文瘦身（构建上下文是仓库根目录）
+.git
+.gitignore
+.github
+.venv
+.temp
+.pytest_cache
+.smoke
+.reasonix
+__pycache__
+*.pyc
+*.log
+.local_storage
+.views
+image_generated
+docs
+tests
+integration_tests
+backups
+
+# 前端依赖与产物（Dockerfile 在 node 阶段重新构建）
+node_modules
+web/node_modules
+web/dist
+web/dist-account
+
+# 部署运行时文件（绝不能进镜像）
+deploy/.env
+deploy/backups
+deploy/.deploy-credentials
+deploy/oneclick-*.log

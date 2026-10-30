@@ -185,11 +185,11 @@ def search_docs(query: str, regex: bool = False, dept: str | None = None,
         from docspace.search_cache import get, put
 
         scope = user.allowed_department_ids or []
-        cached = get(user.tenant_id, query, regex, scope)
+        cached = get(user.tenant_id, query, regex, scope, dept=dept, path=path)
         if cached is not None:
             return cached
         result = run(session, user, query, regex=regex, dept=dept, path=path, context=context)
-        put(user.tenant_id, query, regex, scope, result)
+        put(user.tenant_id, query, regex, scope, result, dept=dept, path=path)
         return result
 
 

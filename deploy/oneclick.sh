@@ -1274,6 +1274,7 @@ print_summary() {
   fi
 
   local mcp_key_disp="${MCP_KEY:-(未取得；可在管理后台查看/重置)}"
+  local sync_key_disp="${SYNC_KEY:-（未读取；可在后台「同步密钥」查看）}"
   local mcp_key_json="${MCP_KEY:-<未取得，请在管理后台生成后替换>}"
   local mcp_json
   mcp_json=$(cat <<JSON
@@ -1298,7 +1299,9 @@ ${admin_lines}
   用户登录      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/login
   用户注册      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register   （提交后需后台审核）
   初始凭据      ${CRED_FILE}（600，含超管密码与 MCP Key）
-  同步密钥      ${ENV_FILE} 的 DOCSPACE_SYNC_KEY（600，脚本同步用；改密码不变）
+  同步密钥      ${sync_key_disp}
+  存放位置      ${ENV_FILE} 的 DOCSPACE_SYNC_KEY（600，脚本同步用；改密码不变）
+                另存一份在 ${CRED_FILE} 的「脚本同步密钥」段落
 
 $(printf '%s' "$C_YEL")MCP 客户端配置（整段复制到 Claude Desktop / Cursor 等客户端的 mcpServers）$(printf '%s' "$C_RST")
 

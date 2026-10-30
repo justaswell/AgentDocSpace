@@ -496,6 +496,127 @@ check_network() {
   fi
 }
 
+# ---------------------------- .env 断链恢复 --------------------------------
+# 场景：部署目录的 .env 被误删（常见于 git clean -xdf，.env 在 .gitignore 里），
+# 但容器仍在运行。此时若按「首次部署」走，会重新生成数据库口令与加密主密钥
+# —— 前者让新容器连不上旧数据卷，后者让库里所有 MCP Key/同步密钥永久解不开。
+# 所以这里反过来：从容器自身的环境变量重建 .env，保证与数据卷严格配套。
+_compose_svc() {
+  docker ps -a --format '{{.Names}}	{{.Label "com.docker.compose.service"}}' 2>/dev/null \
+    | awk -F'\t' -v s="$1" '$2==s {print $1; exit}'
+}
+
+_container_env() {
+  docker inspect "$1" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+    | awk -F= -v k="$2" '$1==k {sub("^" k "=", ""); print; exit}'
+}
+
+recover_env_from_containers() {
+  [[ -f "$ENV_FILE" ]] && return 0
+  # 体检模式只读，不写任何文件
+  [[ "$CHECK_ONLY" -eq 1 ]] && return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  docker info >/dev/null 2>&1 || return 0
+
+  local cs ms ns
+  cs="$(_compose_svc docspace)"
+  ms="$(_compose_svc mysql)"
+  ns="$(_compose_svc minio)"
+  [[ -n "$cs" && -n "$ms" && -n "$ns" ]] || return 0
+
+  local enc secret
+  enc="$(_container_env "$cs" DOCSPACE_CREDENTIAL_ENCRYPTION_KEY)"
+  secret="$(_container_env "$cs" DOCSPACE_ADMIN_SECRET)"
+  if [[ -z "$enc" || -z "$secret" ]]; then
+    warn "未找到 .env，但存在本项目容器：$cs"
+    warn "容器内缺少 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY 或 DOCSPACE_ADMIN_SECRET，无法自动恢复"
+    warn "继续会生成全新密钥：旧数据库认证失败，库内 MCP Key 与同步密钥永久不可解"
+    die "已中止。请先找回旧 .env（含加密主密钥）后重跑；确认要丢弃旧数据请手工移走旧数据卷"
+  fi
+
+  warn "未找到 .env，但检测到本项目容器：$cs"
+  info "从容器环境变量重建 .env（数据库/对象存储口令与加密主密钥原样继承，不重新生成）"
+
+  local db_root db_pass db_name db_user m_user m_pass img
+  db_root="$(_container_env "$ms" MYSQL_ROOT_PASSWORD)"
+  db_pass="$(_container_env "$ms" MYSQL_PASSWORD)"
+  db_name="$(_container_env "$ms" MYSQL_DATABASE)"; db_name="${db_name:-docspace}"
+  db_user="$(_container_env "$ms" MYSQL_USER)";     db_user="${db_user:-docspace}"
+  m_user="$(_container_env "$ns" MINIO_ROOT_USER)"; m_user="${m_user:-docspace}"
+  m_pass="$(_container_env "$ns" MINIO_ROOT_PASSWORD)"
+  img="$(docker inspect "$ns" --format '{{.Config.Image}}' 2>/dev/null)"
+  img="${img:-pgsty/silo:RELEASE.2026-09-16T00-00-00Z}"
+
+  if [[ -z "$db_root" || -z "$db_pass" || -z "$m_pass" ]]; then
+    die "容器内缺少数据库或对象存储口令，无法恢复 .env"
+  fi
+
+  local p_mcp p_admin p_acc raw
+  raw="$(docker port "$cs" 8081 2>/dev/null | head -1)"
+  p_admin="${raw:-127.0.0.1:54932}"
+  p_mcp="$(docker port "$cs" 80 2>/dev/null | head -1 | sed 's/.*://')";   p_mcp="${p_mcp:-54930}"
+  p_acc="$(docker port "$cs" 8082 2>/dev/null | head -1 | sed 's/.*://')"; p_acc="${p_acc:-54933}"
+
+  local project
+  project="$(docker inspect "$cs" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null)"
+  project="${project:-${COMPOSE_PROJECT_NAME:-agentdocspace-deploy}}"
+
+  umask 077
+  cat >"$ENV_FILE" <<ENVEOF
+# 由 oneclick.sh 于 $(date '+%F %T') 从运行中的容器恢复（原 .env 丢失）
+# 本文件与现有数据卷严格配套，重建后不要再让脚本重新生成密钥
+DOCSPACE_ENV=production
+
+MYSQL_ROOT_PASSWORD=$db_root
+MYSQL_DATABASE=$db_name
+MYSQL_USER=$db_user
+MYSQL_PASSWORD=$db_pass
+
+MINIO_ROOT_USER=$m_user
+MINIO_ROOT_PASSWORD=$m_pass
+MINIO_IMAGE=$img
+
+DOCSPACE_ADMIN_SECRET=$secret
+DOCSPACE_CREDENTIAL_ENCRYPTION_KEY=$enc
+
+COMPOSE_PROJECT_NAME=$project
+DOCSPACE_PORT=$p_mcp
+DOCSPACE_ADMIN_PORT=$p_admin
+DOCSPACE_ACCOUNT_PORT=$p_acc
+
+DOCSPACE_ACCOUNT_TENANT_ID=$(_container_env "$cs" DOCSPACE_ACCOUNT_TENANT_ID)
+DOCSPACE_ACCOUNT_PUBLIC_URL=$(_container_env "$cs" DOCSPACE_ACCOUNT_PUBLIC_URL)
+DOCSPACE_MCP_PUBLIC_URL=$(_container_env "$cs" DOCSPACE_MCP_PUBLIC_URL)
+DOCSPACE_PUBLIC_BASE_URL=$(_container_env "$cs" DOCSPACE_PUBLIC_BASE_URL)
+DOCSPACE_ACCOUNT_REGISTRATION_ENABLED=$(_container_env "$cs" DOCSPACE_ACCOUNT_REGISTRATION_ENABLED)
+DOCSPACE_VENDOR_FULL_ACCESS=$(_container_env "$cs" DOCSPACE_VENDOR_FULL_ACCESS)
+DOCSPACE_MAX_UPLOAD_MB=$(_container_env "$cs" DOCSPACE_MAX_UPLOAD_MB)
+DOCSPACE_BACKGROUND_JOBS=$(_container_env "$cs" DOCSPACE_BACKGROUND_JOBS)
+DOCSPACE_ID_NODE_ID=$(_container_env "$cs" DOCSPACE_ID_NODE_ID)
+DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES=$(_container_env "$cs" DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES)
+DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB=$(_container_env "$cs" DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB)
+DOCSPACE_VISION_BASE_URL=$(_container_env "$cs" DOCSPACE_VISION_BASE_URL)
+DOCSPACE_VISION_API_KEY=$(_container_env "$cs" DOCSPACE_VISION_API_KEY)
+DOCSPACE_VISION_MODEL=$(_container_env "$cs" DOCSPACE_VISION_MODEL)
+DOCSPACE_SEED_ADMIN_USERNAME=$(_container_env "$cs" DOCSPACE_SEED_ADMIN_USERNAME)
+DOCSPACE_SEED_ADMIN_PASSWORD=$(_container_env "$cs" DOCSPACE_SEED_ADMIN_PASSWORD)
+DOCSPACE_SEED_VENDOR_USERNAME=$(_container_env "$cs" DOCSPACE_SEED_VENDOR_USERNAME)
+DOCSPACE_SEED_VENDOR_PASSWORD=$(_container_env "$cs" DOCSPACE_SEED_VENDOR_PASSWORD)
+DOCSPACE_BOOTSTRAP_TENANT_NAME=$(_container_env "$cs" DOCSPACE_BOOTSTRAP_TENANT_NAME)
+TZ=$(_container_env "$cs" TZ)
+ENVEOF
+  chmod 600 "$ENV_FILE"
+  umask 022
+  ok "已重建 $ENV_FILE（600）"
+
+  # 存量升级前先停应用：m20 会重写主键，运行中的旧进程读到不一致数据
+  # 直接用容器名停，不依赖 compose 项目名（此时 COMPOSE_PROJECT_NAME 还没 export）
+  if [[ -n "$(docker ps -q --filter "name=^${cs}$" 2>/dev/null)" ]]; then
+    info "停止旧应用容器（升级期间不对外服务），稍后由脚本重新拉起"
+    docker stop "$cs" >/dev/null 2>&1 || true
+  fi
+}
+
 check_existing_deployment() {
   if [[ -f "$ENV_FILE" ]]; then
     local perm fstype
@@ -522,7 +643,16 @@ check_existing_deployment() {
       ok ".env 必需键齐全"
     fi
   else
-    info "未检测到 .env：将按首次部署生成随机密钥"
+    local existing_svc=""
+    if command -v docker >/dev/null 2>&1; then
+      existing_svc="$(_compose_svc docspace 2>/dev/null || true)"
+    fi
+    if [[ -n "$existing_svc" ]]; then
+      info "未检测到 .env，但存在本项目容器：$existing_svc"
+      info "正式运行时会从容器环境变量自动重建 .env（数据库口令与加密主密钥原样继承，不会重新生成）"
+    else
+      info "未检测到 .env：将按首次部署生成随机密钥"
+    fi
   fi
 }
 
@@ -1355,6 +1485,9 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
 else
   info "日志文件：$LOG_FILE"
 fi
+
+# .env 丢失但容器还在时，先按容器现状恢复，避免被当成首次部署重新生成密钥
+recover_env_from_containers
 
 load_ports_from_env
 resolve_compose_project

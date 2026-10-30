@@ -21,7 +21,7 @@ from pathlib import Path
 # 使 `python -m scripts.xxx` 无需安装包也能导入 src/ 下的 docspace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from docspace.admin_auth import hash_password, password_strength_error
+from docspace.admin_auth import password_strength_error
 from docspace.config import settings
 from docspace.db import init_engine, session_scope
 from docspace.models import User
@@ -40,7 +40,9 @@ def reset_vendor(session) -> int:
     if err:
         print(f"错误: 配置的厂商密码过弱（{err}），拒绝执行——请先在配置中改强")
         return 1
-    new_hash = hash_password(password)
+    from docspace.user_management import get_user_management_service
+
+    service = get_user_management_service()
 
     legacy = (
         session.query(User)
@@ -63,7 +65,7 @@ def reset_vendor(session) -> int:
             else:
                 legacy.username = username
                 print(f"已改名: 旧厂商 {_LEGACY_VENDOR_NAME} → {username}（id={legacy.id}）")
-        legacy.password_hash = new_hash
+        service.set_administrator_password(session, legacy, password)
         session.commit()
         print("已重置该厂商密码（argon2 哈希落库，不存明文）。")
         print(
@@ -78,7 +80,7 @@ def reset_vendor(session) -> int:
         .first()
     )
     if target is not None:
-        target.password_hash = new_hash
+        service.set_administrator_password(session, target, password)
         session.commit()
         print(f"已重置厂商 {username}（id={target.id}）的密码（幂等，无改名动作）。")
         return 0

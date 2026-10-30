@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from docspace.config import settings
 from docspace.db import session_scope
-from docspace.models import Department, User, UserDepartment
+from docspace.models import User
 from docspace.security import hash_api_key
 
 
@@ -37,34 +37,10 @@ def resolve_api_key(api_key: str) -> UserContext | None:
             return None
         if user.role == "vendor":
             dept_ids: list[int] | None = None
-        elif user.role == "admin":
-            dept_ids = [
-                d.id
-                for d in session.query(Department).filter(Department.tenant_id == user.tenant_id)
-            ]
-        else:  # dept_admin / user：UserDepartment 指定部门 + 共享区（D4 同规则）
-            dept_ids = [
-                ud.department_id
-                for ud in session.query(UserDepartment).filter(UserDepartment.user_id == user.id)
-            ]
-            shared = [
-                d.id
-                for d in session.query(Department).filter(
-                    Department.tenant_id == user.tenant_id, Department.is_shared.is_(True)
-                )
-            ]
-            dept_ids = sorted(set(dept_ids) | set(shared))
-            if user.role == "dept_admin":
-                qd = (
-                    session.query(Department)
-                    .filter(
-                        Department.tenant_id == user.tenant_id,
-                        Department.is_qualification.is_(True),
-                    )
-                    .first()
-                )
-                if qd is not None:
-                    dept_ids.append(qd.id)
+        else:
+            from docspace.department_permissions import visible_department_ids
+
+            dept_ids = sorted(visible_department_ids(session, user.tenant_id, user.id, user.role))
         return UserContext(
             user_id=user.id,
             tenant_id=user.tenant_id,

@@ -63,12 +63,15 @@ def verify_password(pw: str, pw_hash: str) -> bool:
         return False
 
 
-def create_token(user_id: int, tenant_id: int | None, role: str, secret: str) -> str:
+def create_token(
+    user_id: int, tenant_id: int | None, role: str, secret: str, auth_version: int = 0
+) -> str:
     """签发管理端 JWT（HS256，12h 有效）。"""
     payload = {
         "user_id": user_id,
         "tenant_id": tenant_id,
         "role": role,
+        "auth_version": auth_version,
         "exp": int(time.time()) + _JWT_EXP,
     }
     return jwt.encode(payload, secret, algorithm=_JWT_ALG)

@@ -27,9 +27,25 @@ from docspace.admin_auth import (
     verify_password,
 )
 from docspace.config import settings
+from docspace.contexts import ManagementActor
 from docspace.db import session_scope
+from docspace.document_lifecycle import delete_document as _delete_doc_full
+from docspace.management_schemas import (
+    ChangeAdministratorPassword,
+    CreatedAdministrator,
+    CreateDepartmentAdministrator,
+    PatchManagedUser,
+    Success,
+    SyncKey,
+    UpdatedUser,
+)
 from docspace.models import AuditLog, Department, Document, Tenant, User
 from docspace.settings_store import save_settings
+from docspace.user_management import (
+    ManagementError,
+    UserManagementService,
+    get_user_management_service,
+)
 
 router = APIRouter(prefix="/api/admin")
 _logger = logging.getLogger("docspace.qualification")
@@ -81,6 +97,7 @@ def _auth_header(authorization: str | None = Header(default=None)) -> dict:
                 or u.status != "active"
                 or u.role != payload.get("role")
                 or u.tenant_id != payload.get("tenant_id")
+                or u.auth_version != payload.get("auth_version", 0)
             ):
                 raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
     return payload
@@ -108,9 +125,11 @@ def _visible_user_or_403(session, payload: dict, uid: int) -> User:
         return user
     if payload.get("user_id") == uid:
         raise HTTPException(status_code=400, detail="不能操作自己的账号")
-    if user.role == "admin":
-        raise HTTPException(status_code=403, detail="无权操作超管账号")
-    visible = _visible_dept_ids(session, payload)
+    if user.role != "user":
+        raise HTTPException(status_code=403, detail="部门管理员只能管理普通用户")
+    from docspace.department_permissions import managed_department_ids
+
+    visible = managed_department_ids(session, tenant_id, payload.get("user_id"), role)
     if visible is None:
         return user
     from docspace.models import UserDepartment
@@ -154,7 +173,9 @@ def login(body: dict):
             )
         # 登录成功，清除失败记录
         _login_attempts.pop(username, None)
-        token = create_token(user.id, user.tenant_id, user.role, settings.admin_secret)
+        token = create_token(
+            user.id, user.tenant_id, user.role, settings.admin_secret, user.auth_version
+        )
         return {
             "token": token,
             "user": {
@@ -171,44 +192,33 @@ def me(payload: dict = Depends(_auth_header)):
     return payload
 
 
-@router.post("/password")
-def change_password(body: dict, payload: dict = Depends(_auth_header)):
-    """自助修改密码（后台登录账号用；普通 user 不可登录后台，天然用不到）。
+def _management_actor(payload: dict) -> ManagementActor:
+    return ManagementActor(payload["user_id"], _tenant_or_403(payload), payload["role"])
 
-    弱口令校验：新密码须过 password_strength_error；旧密码校验不过不改。
-    改密后旧 JWT 在剩余有效期内仍可用（无 token 版本机制），如担心泄露
-    可在改密后重新登录（登录会签发新 token）。
-    """
-    from docspace.audit import log
 
-    uid = payload.get("user_id")
-    if uid is None or uid < 0:  # vendor_admin 派生会话（user_id=-1）无独立账号
-        raise HTTPException(status_code=400, detail="该会话无独立账号，不可修改密码")
-    old_pw = body.get("old_password") or ""
-    new_pw = body.get("new_password") or ""
-    with session_scope() as session:
-        u = session.query(User).filter(User.id == uid).first()
-        if u is None or u.is_deleted:
-            raise HTTPException(status_code=401, detail="账号不存在或已删除")
-        if not u.password_hash:
-            raise HTTPException(status_code=400, detail="该账号未启用密码登录（走 API key）")
-        if not verify_password(old_pw, u.password_hash):
-            raise HTTPException(status_code=400, detail="当前密码不正确")
-        err = password_strength_error(new_pw)
-        if err:
-            raise HTTPException(status_code=400, detail=f"新密码过弱：{err}")
-        u.password_hash = hash_password(new_pw)
-        log(
-            session,
-            u.tenant_id,
-            u.id,
-            "password_change",
-            "user",
-            u.id,
-            detail=u.username,
-            result="ok",
-        )
-        session.commit()
+def _management_call(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except ManagementError as error:
+        raise HTTPException(error.status, error.message) from None
+    except RuntimeError:
+        raise HTTPException(503, "凭据服务不可用，请检查加密配置") from None
+
+
+@router.post("/password", response_model=Success)
+def change_password(
+    body: ChangeAdministratorPassword,
+    payload: dict = Depends(_auth_header),
+    service: UserManagementService = Depends(get_user_management_service),
+):
+    if payload.get("user_id", -1) < 0:
+        raise HTTPException(400, "该会话无独立账号，不可修改密码")
+    _management_call(
+        service.change_own_password,
+        payload["user_id"],
+        body.old_password.get_secret_value(),
+        body.new_password.get_secret_value(),
+    )
     return {"ok": True}
 
 
@@ -255,6 +265,24 @@ def dashboard(payload: dict = Depends(_auth_header)):
         }
 
 
+@router.get("/sync-key", response_model=SyncKey)
+def own_sync_key(response: Response, payload: dict = Depends(_auth_header)):
+    from docspace.sync_credentials import read_sync_key
+
+    response.headers["Cache-Control"] = "no-store"
+    if payload.get("role") not in ("admin", "dept_admin"):
+        raise HTTPException(403, "仅企业管理员可查看自己的同步密钥")
+    with session_scope() as session:
+        user = session.get(User, payload["user_id"])
+        try:
+            key = read_sync_key(session, user)
+        except RuntimeError:
+            raise HTTPException(503, "密钥服务不可用，请检查加密配置") from None
+        if key is None:
+            raise HTTPException(409, "请先设置登录密码并执行数据库升级以初始化同步密钥")
+        return {"key": key}
+
+
 # ---------- 客户管理端点（tenant 从 JWT 获取；vendor 进入实例见 Task 5） ----------
 
 
@@ -272,37 +300,13 @@ def _visible_dept_ids(session, payload: dict) -> set[int] | None:
     dept_admin = UserDepartment 指定部门 + 共享区（与 MCP 侧同规则）。
     返回 None 表示不限部门（不叠加过滤条件）。
     """
-    role = payload.get("role")
-    tenant_id = payload.get("tenant_id")
-    if role == "vendor_admin":
+    if payload.get("role") == "vendor_admin":
         return None
-    if role == "admin":
-        return {
-            d.id for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
-        }
-    from docspace.models import UserDepartment
+    from docspace.department_permissions import visible_department_ids
 
-    dept_ids = {
-        ud.department_id
-        for ud in session.query(UserDepartment)
-        .filter(UserDepartment.user_id == payload.get("user_id"))
-        .all()
-    }
-    shared = {
-        d.id
-        for d in session.query(Department)
-        .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True))
-        .all()
-    }
-    if role == "dept_admin":
-        qd = (
-            session.query(Department)
-            .filter(Department.tenant_id == tenant_id, Department.is_qualification.is_(True))
-            .first()
-        )
-        if qd is not None:
-            dept_ids.add(qd.id)
-    return dept_ids | shared
+    return visible_department_ids(
+        session, payload.get("tenant_id"), payload.get("user_id"), payload.get("role")
+    )
 
 
 @router.get("/docs")
@@ -476,44 +480,6 @@ def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
             doc.is_exportable = bool(body["is_exportable"])
         session.commit()
         return {"id": doc.id, "is_exportable": doc.is_exportable}
-
-
-def _delete_doc_full(session, doc: Document) -> None:
-    """删除文档全生命周期（R2 批量共用，逻辑与单删一致）：
-    对象存储原文件 + 图片资产（对象存储 + 元数据）+ 视图文件 + ReadableView +
-    VisionCache + Qualification + 记录行。调用方负责审计与 commit。
-
-    R3 修复：子表（document_assets/readable_views/vision_cache/qualifications）
-    用 bulk delete 立即执行——ORM session.delete 的排序对无 relationship 的
-    表间顺序不保证，MySQL 下会出现「删 documents 时 assets 残留」的 FK 1451
-    （sqlite 不强制 FK 掩盖了该问题，db.py 已为测试强制 PRAGMA foreign_keys=ON）。
-    qualifications 表（M8+ 引入）同样有 document_id FK，删除文档时须一并清理。
-    """
-    from docspace.models import DocumentAsset, Qualification, ReadableView, VisionCache
-    from docspace.services import _view_path
-    from docspace.storage import get_storage
-
-    storage = get_storage()
-    try:
-        storage.delete(doc.tenant_id, f"docs/{doc.id}")
-    except Exception as e:
-        _logger.warning("[删除] doc=%s 原文存储删除失败: %s", doc.id, e)
-    _view_path(doc.id).unlink(missing_ok=True)
-    # 图片资产跟随原文档生命周期（M8）：删对象存储文件（先收集后批量删元数据）
-    for asset in session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).all():
-        try:
-            storage.delete(doc.tenant_id, f"assets/{doc.id}/{asset.index:04d}.{asset.format}")
-        except Exception as e:
-            _logger.warning("[删除] doc=%s asset=%s 存储删除失败: %s", doc.id, asset.index, e)
-    session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).delete()
-    session.query(ReadableView).filter(ReadableView.document_id == doc.id).delete()
-    session.query(VisionCache).filter(VisionCache.document_id == doc.id).delete()
-    session.query(Qualification).filter(Qualification.document_id == doc.id).delete()
-    # M15: collect_tasks has document_id FK, must clean up before deleting doc
-    from docspace.models import CollectTask
-
-    session.query(CollectTask).filter(CollectTask.document_id == doc.id).delete()
-    session.delete(doc)
 
 
 @router.delete("/docs/{doc_id}")
@@ -751,8 +717,8 @@ def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
         except Exception:
             # Fallback: wiki and other auto-generated docs have no stored source
             # file; reconstruct from ReadableView (view layer text).
-            from docspace.services import _view_path, _read_view_lines
             from docspace.models import ReadableView
+            from docspace.services import _read_view_lines, _view_path
 
             views = (
                 session.query(ReadableView)
@@ -933,7 +899,11 @@ def list_users(page: int | None = None, page_size: int = 15, payload: dict = Dep
         users = q.all()
         visible = None
         if payload.get("role") == "dept_admin":
-            visible = _visible_dept_ids(session, payload)
+            from docspace.department_permissions import managed_department_ids
+
+            visible = managed_department_ids(
+                session, tenant_id, payload["user_id"], payload["role"]
+            )
         from docspace.models import SelfServiceAccount
 
         accounts = {
@@ -990,84 +960,17 @@ def list_users(page: int | None = None, page_size: int = 15, payload: dict = Dep
         }
 
 
-def _validate_user_departments(session, payload: dict, role: str, dept_ids: list[int]) -> list[int]:
-    """用户部门校验（create_user / patch_user 共用，返回实际存储的 department_ids）。
-
-    与 M9 D8 规则一致：admin 不接收/不存储 UserDepartment（恒为全部门）；
-    dept_admin 须 ≥1 且全部在操作者可见部门内；普通 user 恰 1 个且可见。
-    共享区自动可见，不可显式指定。"""
-    tenant_id = payload.get("tenant_id")
-    visible = _visible_dept_ids(session, payload)
-    if role == "admin":
-        # D8：超管恒为全部门，不接收/不存储 UserDepartment
-        # 同时清理历史残留（seed.py 旧版曾给 admin 绑定部门）
-        from docspace.models import UserDepartment, User
-
-        admin_uids = [u.id for u in session.query(User.id).filter(User.role == "admin").all()]
-        if admin_uids:
-            session.query(UserDepartment).filter(UserDepartment.user_id.in_(admin_uids)).delete(
-                synchronize_session=False
-            )
-        return []
-    if role == "dept_admin":
-        if not dept_ids:
-            raise HTTPException(status_code=400, detail="部门管理员须至少选择一个部门")
-        if visible is not None and not set(dept_ids) <= visible:
-            raise HTTPException(status_code=403, detail="含无权管理的部门")
-    else:  # user：R2 放开为多部门（≥1），可见性校验不变
-        if len(dept_ids) < 1:
-            raise HTTPException(status_code=400, detail="普通用户须至少选择一个部门")
-        if visible is not None and not set(dept_ids) <= visible:
-            raise HTTPException(status_code=403, detail="含无权指定的部门")
-    existing = {
-        d.id for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
-    }
-    if not set(dept_ids) <= existing:
-        raise HTTPException(status_code=400, detail="部门不存在")
-    # 共享区自动对所有用户可见（D4/D6），不作为「所属部门」显式指定
-    shared_ids = {
-        d.id
-        for d in session.query(Department)
-        .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True))
-        .all()
-    }
-    if set(dept_ids) & shared_ids:
-        raise HTTPException(status_code=400, detail="共享区自动对所有用户可见，无需选择")
-    return dept_ids
-
-
-@router.post("/users")
-def create_user(body: dict, response: Response, payload: dict = Depends(_auth_header)):
+@router.post("/users", response_model=CreatedAdministrator, response_model_exclude_none=True)
+def create_user(
+    body: CreateDepartmentAdministrator,
+    response: Response,
+    payload: dict = Depends(_auth_header),
+    service: UserManagementService = Depends(get_user_management_service),
+):
     response.headers["Cache-Control"] = "no-store"
-    from docspace.models import UserDepartment
-    from docspace.credentials import issue_user_key
-
-    tenant_id = _tenant_or_403(payload)
-    username = (body.get("username") or "").strip()
-    role = body.get("role", "user")
-    if not username:
-        raise HTTPException(status_code=400, detail="用户名不能为空")
-    if role not in ("user", "dept_admin", "admin"):
-        raise HTTPException(status_code=400, detail=f"不支持的角色: {role}")
-    # 仅超管/厂商可创建超管（防 dept_admin 提权）
-    if role == "admin" and payload.get("role") not in ("admin", "vendor_admin"):
-        raise HTTPException(status_code=403, detail="仅超管可创建超管账号")
-    dept_ids = list(body.get("department_ids") or [])
-    with session_scope() as session:
-        dept_ids = _validate_user_departments(session, payload, role, dept_ids)
-        if session.query(User).filter(User.username == username).first():
-            raise HTTPException(status_code=409, detail="用户名已存在")
-        user = User(tenant_id=tenant_id, username=username, role=role, status="active")
-        session.add(user)
-        session.flush()
-        for did in dept_ids:
-            session.add(UserDepartment(user_id=user.id, department_id=did))
-        key = issue_user_key(session, user) if body.get("generate_key") else None
-        session.commit()
-        result = {"user": {"id": user.id, "username": user.username, "role": user.role}}
-        if key:
-            result["key"] = key
-        return result
+    return _management_call(
+        service.create_department_administrator, _management_actor(payload), body
+    )
 
 
 @router.delete("/users/{uid}")
@@ -1109,7 +1012,7 @@ def generate_key(uid: int, response: Response, payload: dict = Depends(_auth_hea
     response.headers["Cache-Control"] = "no-store"
     from docspace.credentials import issue_user_key
 
-    tenant_id = _tenant_or_403(payload)
+    _tenant_or_403(payload)
     with session_scope() as session:
         user = _visible_user_or_403(session, payload, uid)
         # 锁定用户，确保并发重新生成的密文与索引始终一致。
@@ -1144,7 +1047,7 @@ def view_key(uid: int, response: Response, payload: dict = Depends(_auth_header)
 
 @router.delete("/users/{uid}/key")
 def revoke_key(uid: int, payload: dict = Depends(_auth_header)):
-    tenant_id = _tenant_or_403(payload)
+    _tenant_or_403(payload)
     with session_scope() as session:
         user = _visible_user_or_403(session, payload, uid)
         from docspace.credentials import revoke_user_key
@@ -1154,50 +1057,14 @@ def revoke_key(uid: int, payload: dict = Depends(_auth_header)):
         return {"ok": True, "username": user.username}
 
 
-@router.patch("/users/{uid}")
-def patch_user(uid: int, body: dict, payload: dict = Depends(_auth_header)):
-    """编辑用户（R2 改动 10）：改状态/角色/姓名/部门。
-
-    角色权限沿用 M9：改角色仅超管/厂商；dept_admin 仅限可见部门交集内非
-    admin 用户（防提权）。部门校验复用 create_user 规则（_validate_user_
-    departments），UserDepartment 先删后插全量替换；超管不接收/不存储关联。
-    改名重名 → 409。"""
-    from docspace.models import UserDepartment
-
-    tenant_id = _tenant_or_403(payload)
-    with session_scope() as session:
-        user = _visible_user_or_403(session, payload, uid)
-        new_role = body.get("role", user.role)
-        if new_role not in ("user", "dept_admin", "admin"):
-            raise HTTPException(status_code=400, detail=f"不支持的角色: {new_role}")
-        if new_role != user.role and payload.get("role") not in ("admin", "vendor_admin"):
-            raise HTTPException(status_code=403, detail="仅超管可调整角色")
-        if "status" in body:
-            if body["status"] not in ("active", "disabled"):
-                raise HTTPException(400, "不支持的账号状态")
-            user.status = body["status"]
-        if user.status != "active" or new_role != user.role:
-            from docspace.models import AccountSession
-
-            session.query(AccountSession).filter(AccountSession.user_id == uid).delete()
-        if "username" in body:
-            name = (body["username"] or "").strip()
-            if not name:
-                raise HTTPException(status_code=400, detail="用户名不能为空")
-            if session.query(User).filter(User.username == name, User.id != uid).first():
-                raise HTTPException(status_code=409, detail="用户名已存在")
-            user.username = name
-        # 部门变更（显式传 department_ids 或角色变更后原关联不再适用）→ 先删后插
-        if "department_ids" in body or new_role != user.role:
-            dept_ids = _validate_user_departments(
-                session, payload, new_role, list(body.get("department_ids") or [])
-            )
-            session.query(UserDepartment).filter(UserDepartment.user_id == uid).delete()
-            for did in dept_ids:
-                session.add(UserDepartment(user_id=uid, department_id=did))
-        user.role = new_role
-        session.commit()
-        return {"id": user.id, "username": user.username, "status": user.status, "role": user.role}
+@router.patch("/users/{uid}", response_model=UpdatedUser)
+def patch_user(
+    uid: int,
+    body: PatchManagedUser,
+    payload: dict = Depends(_auth_header),
+    service: UserManagementService = Depends(get_user_management_service),
+):
+    return _management_call(service.patch_user, _management_actor(payload), uid, body)
 
 
 @router.get("/docs/{doc_id}/view")
@@ -1456,7 +1323,7 @@ def list_audit(
 @router.get("/usage")
 def usage(payload: dict = Depends(_auth_header)):
     from docspace.audit import flush_usage
-    from docspace.models import AuditLog, UsageSample
+    from docspace.models import UsageSample
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
@@ -1623,7 +1490,9 @@ def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
 
 def _make_test_png() -> str:
     """Generate a 100x100 red PNG as base64 for VLM testing."""
-    import base64, struct, zlib
+    import base64
+    import struct
+    import zlib
 
     width, height = 100, 100
 
@@ -1653,7 +1522,7 @@ def _vendor_or_403(payload: dict) -> None:
 @router.get("/vendor/instances")
 def vendor_instances(payload: dict = Depends(_auth_header)):
     _vendor_or_403(payload)
-    from docspace.models import AuditLog, UsageSample
+    from docspace.models import AuditLog
 
     with session_scope() as session:
         tenants = session.query(Tenant).all()
@@ -1713,7 +1582,7 @@ def vendor_enter(tenant_id: int, payload: dict = Depends(_auth_header)):
 
 @router.get("/vendor/usage")
 def vendor_usage(payload: dict = Depends(_auth_header)):
-    from docspace.models import AuditLog, UsageSample
+    from docspace.models import UsageSample
 
     _vendor_or_403(payload)
     with session_scope() as session:
@@ -1778,6 +1647,9 @@ def vendor_create_tenant(body: dict, payload: dict = Depends(_auth_header)):
         )
         session.add(u)
         session.flush()
+        from docspace.sync_credentials import ensure_sync_key
+
+        ensure_sync_key(session, u)
         log(
             session,
             t.id,
@@ -2015,7 +1887,6 @@ async def create_qualification(
     payload: dict = Depends(_auth_header),
 ):
     """手动上传资质：资质库部门下建图片文档（走上传管线）+ manual 资质记录。"""
-    from docspace.qualifications import ensure_qualification_department
     from docspace.services import ingest_document
 
     tenant_id = _tenant_or_403(payload)
@@ -2272,8 +2143,8 @@ def stop_recollect(payload: dict = Depends(_auth_header)):
 @router.get("/qualifications/members")
 def list_qual_members(payload: dict = Depends(_auth_header)):
     """资质库部门成员（UserDepartment 授权）+ 全部候选用户（仅 admin/vendor 可管理）。"""
-    from docspace.models import Qualification  # noqa: F401（确保表已建）
-    from docspace.models import User as _User, UserDepartment as _UD
+    from docspace.models import User as _User
+    from docspace.models import UserDepartment as _UD
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
@@ -2298,7 +2169,8 @@ def list_qual_members(payload: dict = Depends(_auth_header)):
 def add_qual_member(body: dict, payload: dict = Depends(_auth_header)):
     if payload.get("role") not in ("admin", "vendor_admin"):
         raise HTTPException(status_code=403, detail="仅超管/厂商可管理资质库成员")
-    from docspace.models import User as _User, UserDepartment as _UD
+    from docspace.models import User as _User
+    from docspace.models import UserDepartment as _UD
 
     uid = body.get("user_id")
     if not uid:
@@ -2325,7 +2197,7 @@ def remove_qual_member(uid: int, payload: dict = Depends(_auth_header)):
         raise HTTPException(status_code=403, detail="仅超管/厂商可管理资质库成员")
     from docspace.models import UserDepartment as _UD
 
-    tenant_id = _tenant_or_403(payload)
+    _tenant_or_403(payload)
     with session_scope() as session:
         dept = _qual_dept_or_403(session, payload)
         session.query(_UD).filter(_UD.user_id == uid, _UD.department_id == dept.id).delete()

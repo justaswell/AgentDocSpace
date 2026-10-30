@@ -80,6 +80,12 @@ def validate_credential_store():
         )
         if user:
             read_user_key(session, user)
+        from docspace.models import AdminSyncCredential
+        from docspace.sync_credentials import read_sync_key
+
+        administrator = session.scalar(select(User).join(AdminSyncCredential).limit(1))
+        if administrator:
+            read_sync_key(session, administrator)
 
 
 def rotate_legacy_keys(engine) -> int:

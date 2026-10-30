@@ -1,17 +1,14 @@
 """真实远端 MySQL/MinIO 验证；不加载 tests/conftest.py 的 SQLite fixture。"""
 
 import json
-import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import and_, or_, select
-from sqlalchemy.engine import make_url
 
 from docspace import account_service as service
 from docspace.account_app import create_app
@@ -32,7 +29,8 @@ from docspace.models import (
     UserDepartment,
     UserMcpCredential,
 )
-from docspace.registration_admin import router as review_router, reviewer, capabilities
+from docspace.registration_admin import capabilities, reviewer
+from docspace.registration_admin import router as review_router
 from docspace.security import hash_api_key
 
 PASSWORD = "Acorn!Test98730"
@@ -40,17 +38,9 @@ PASSWORD = "Acorn!Test98730"
 
 @pytest.fixture
 def env(monkeypatch):
-    desktop = Path("/Users/csz/Desktop/环境配置整理.md").read_text()
-    url = make_url(settings.db_url)
-    assert url.get_backend_name() == "mysql" and url.database == "docspacemac"
-    matches_desktop = (
-        url.host in desktop
-        and bool(url.password)
-        and url.password in desktop
-        and settings.minio_endpoint in desktop
-    )
-    assert matches_desktop, "当前 .env 与桌面远端环境不一致（凭据不回显）"
-    assert not settings.use_local_storage and settings.minio_bucket == "test"
+    from remote_support import validate_remote_environment
+
+    validate_remote_environment()
     init_engine()
     monkeypatch.setattr(settings, "account_registration_enabled", True)
     prefix = "regtest_" + uuid.uuid4().hex[:12]
@@ -78,7 +68,7 @@ def env(monkeypatch):
     site.headers["Origin"] = settings.account_public_url
     management = TestClient(admin_app)
     management.headers["Authorization"] = "Bearer " + create_token(
-        admin_id, settings.account_tenant_id, "admin", settings.admin_secret
+        admin_id, settings.account_tenant_id, "admin", settings.admin_secret, admin.auth_version
     )
     state = {
         "prefix": prefix,
@@ -345,7 +335,7 @@ def test_non_admin_cannot_review_or_use_management(env):
     uid, body = approved(env)
     login(env, body)
     with pytest.raises(HTTPException) as error:
-        reviewer({"role": "dept_admin", "tenant_id": settings.account_tenant_id})
+        reviewer({"role": "user", "tenant_id": settings.account_tenant_id})
     assert error.value.status_code == 403
     headers = {
         "Authorization": "Bearer "
@@ -470,7 +460,6 @@ def test_cipher_tampering_and_wrong_master_key_fail_closed(env, monkeypatch):
     login(env, body)
     current = key(env)
     with session_scope() as session:
-        user = session.get(User, uid)
         row = session.get(UserMcpCredential, uid)
         saved = row.ciphertext
         row.ciphertext = (
@@ -508,6 +497,7 @@ def test_login_status_rate_limit_is_shared_and_no_secret_echo(env):
 
 
 def test_manual_creation_encrypted_key_and_remote_upload_download(env):
+    # 旧的手工普通账户仍可管理 MCP；新开户接口拒绝普通用户直建。
     response = env["admin"].post(
         "/api/admin/users",
         json={
@@ -517,10 +507,20 @@ def test_manual_creation_encrypted_key_and_remote_upload_download(env):
             "generate_key": True,
         },
     )
-    assert response.status_code == 200, response.text
-    uid = response.json()["user"]["id"]
+    assert response.status_code == 422
+    with session_scope() as session:
+        user = User(
+            tenant_id=settings.account_tenant_id,
+            username=env["prefix"] + "_legacy",
+            role="user",
+            status="active",
+        )
+        session.add(user)
+        session.flush()
+        uid = user.id
+        current = issue_user_key(session, user)
+        session.commit()
     env["extra_users"].append(uid)
-    current = response.json()["key"]
     assert env["admin"].get(f"/api/admin/users/{uid}/key").json()["key"] == current
     with session_scope() as session:
         assert session.get(SelfServiceAccount, uid) is None
@@ -604,7 +604,7 @@ def test_review_capability_does_not_disrupt_other_management_roles(env, monkeypa
         "can_review": True
     }
     assert capabilities({"role": "dept_admin", "tenant_id": settings.account_tenant_id}) == {
-        "can_review": False
+        "can_review": True
     }
     monkeypatch.setattr(settings, "account_tenant_id", None)
     assert env["admin"].get("/api/admin/registration-requests/capabilities").json() == {

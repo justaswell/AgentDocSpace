@@ -2,8 +2,8 @@ from sqlalchemy.orm import Session
 
 from docspace.admin_auth import hash_password
 from docspace.config import settings
-from docspace.models import Department, Tenant, User, UserDepartment
 from docspace.credentials import issue_user_key
+from docspace.models import Department, Tenant, User, UserDepartment
 
 
 def seed_demo(session: Session) -> dict:
@@ -33,6 +33,9 @@ def seed_demo(session: Session) -> dict:
         )
         session.add(user)
         session.flush()
+        from docspace.sync_credentials import ensure_sync_key
+
+        ensure_sync_key(session, user)
         key = issue_user_key(session, user)
         for d in depts:
             session.add(UserDepartment(user_id=user.id, department_id=d.id))
@@ -43,8 +46,6 @@ def seed_demo(session: Session) -> dict:
     admin_key = mk_user(
         settings.seed_admin_username, "admin", [], password=settings.seed_admin_password
     )
-    legal_key = mk_user("legal1", "user", [legal, shared], password="legal123")
-    tech_key = mk_user("tech1", "user", [tech, shared], password="tech123")
     # 厂商账号收敛到配置文件（settings.seed_vendor_*，明文存配置，env 可覆盖）
     vendor_key = mk_user(
         settings.seed_vendor_username,
@@ -58,7 +59,5 @@ def seed_demo(session: Session) -> dict:
     return {
         "tenant_id": tenant.id,
         "admin_key": admin_key,
-        "legal_key": legal_key,
-        "tech_key": tech_key,
         "vendor_key": vendor_key,
     }

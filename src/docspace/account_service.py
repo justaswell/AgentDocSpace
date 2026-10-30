@@ -10,10 +10,9 @@ from sqlalchemy import case, or_, select
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
 
-from docspace import audit
 from docspace.admin_auth import hash_password, password_strength_error, verify_password
 from docspace.config import settings
-from docspace.credentials import issue_user_key, read_user_key
+from docspace.credentials import read_user_key
 from docspace.db import session_scope
 from docspace.models import (
     AccountRateLimit,
@@ -23,7 +22,6 @@ from docspace.models import (
     SelfServiceAccount,
     Tenant,
     User,
-    UserDepartment,
 )
 from docspace.security import hash_api_key
 
@@ -39,6 +37,10 @@ def now():
 
 
 def validate_configuration():
+    from docspace.db import get_engine
+    from docspace.id_migration import migrate_local_account_setting
+
+    migrate_local_account_setting(get_engine())
     from docspace.credentials import validate_credential_store
 
     validate_credential_store()
@@ -290,71 +292,15 @@ def logout(token):
             session.commit()
 
 
-def list_requests(status, page, page_size):
-    with session_scope() as session:
-        base = session.query(RegistrationRequest).filter(
-            RegistrationRequest.tenant_id == settings.account_tenant_id
-        )
-        pending = base.filter(RegistrationRequest.status == "pending").count()
-        query = base.filter(RegistrationRequest.status == status) if status else base
-        return {
-            "pending": pending,
-            "total": query.count(),
-            "items": [
-                request_view(session, r)
-                for r in query.order_by(RegistrationRequest.id.desc())
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            ],
-        }
+def list_requests(actor_id, status, page, page_size):
+    from docspace.registration_review import get_registration_review_service
+
+    return get_registration_review_service().list_requests(actor_id, status, page, page_size)
 
 
 def review(request_id, actor_id, approved, department_id=None, reason=None):
-    with session_scope() as session:
-        row = session.scalar(
-            select(RegistrationRequest)
-            .where(
-                RegistrationRequest.id == request_id,
-                RegistrationRequest.tenant_id == settings.account_tenant_id,
-            )
-            .with_for_update()
-        )
-        if row is None:
-            raise AccountError(404, "申请不存在")
-        if row.status != "pending":
-            raise AccountError(409, "该申请已处理，请刷新列表")
-        if approved:
-            dept = eligible_department(session, department_id or row.department_id)
-            user = User(
-                tenant_id=row.tenant_id,
-                username="member_" + secrets.token_hex(12),
-                role="user",
-                password_hash=row.password_hash,
-                status="active",
-            )
-            session.add(user)
-            session.flush()
-            session.add(UserDepartment(user_id=user.id, department_id=dept.id))
-            session.add(
-                SelfServiceAccount(
-                    user_id=user.id, tenant_id=row.tenant_id, email=row.email, phone=row.phone
-                )
-            )
-            issue_user_key(session, user)
-            row.user_id, row.department_id, row.status = user.id, dept.id, "approved"
-        else:
-            reason = (reason or "").strip()
-            if not reason or len(reason) > 500:
-                raise AccountError(400, "请填写拒绝原因（不超过 500 字）")
-            row.status, row.review_reason = "rejected", reason
-        row.reviewed_by, row.reviewed_at = actor_id, now()
-        audit.log(
-            session,
-            row.tenant_id,
-            actor_id,
-            "registration_approve" if approved else "registration_reject",
-            "registration_request",
-            row.id,
-        )
-        session.commit()
-        return request_view(session, row)
+    from docspace.registration_review import get_registration_review_service
+
+    return get_registration_review_service().review(
+        request_id, actor_id, approved, department_id, reason
+    )

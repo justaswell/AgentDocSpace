@@ -1124,6 +1124,21 @@ write_credentials() {
   密码: ${ADMIN_PASSWORD}${pw_note}"
   fi
 
+  local mcp_key_disp="${MCP_KEY:-(未取得；可在管理后台查看/重置)}"
+  local mcp_key_json="${MCP_KEY:-<未取得，请在管理后台生成后替换>}"
+  local mcp_json
+  mcp_json=$(cat <<JSON
+{
+  "mcpServers": {
+    "docspace": {
+      "url": "http://${PUBLIC_HOST}:${MCP_PORT}/mcp",
+      "headers": {"Authorization": "Bearer ${mcp_key_json}"}
+    }
+  }
+}
+JSON
+)
+
   umask 077
   cat >"$CRED_FILE" <<EOF
 # AgentDocSpace 初始凭据（$(date '+%F %T') 生成，权限 600）
@@ -1137,13 +1152,18 @@ ${admin_block}
 
 MCP（agent 接入）：
   URL: http://${PUBLIC_HOST}:${MCP_PORT}/mcp
-  API Key: ${MCP_KEY:-(未取得；可在管理后台查看/重置)}
+  API Key: ${mcp_key_disp}
+  客户端配置（粘贴到 Claude Desktop / Cursor / 其他 MCP 客户端的 mcpServers）：
+${mcp_json}
 
-用户站点：
-  URL: http://${PUBLIC_HOST}:${ACCOUNT_PORT}
+用户站点（普通用户，独立于管理后台）：
+  注册: http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register   （提交后需后台「用户管理 → 注册审核」批准）
+  登录: http://${PUBLIC_HOST}:${ACCOUNT_PORT}/login
+  我的 MCP 配置: http://${PUBLIC_HOST}:${ACCOUNT_PORT}/mcp-config（登录后自动带本人密钥）
 
-关键文件：
-  配置: ${ENV_FILE}（600）
+关键文件（密钥存放位置）：
+  初始凭据: ${CRED_FILE}（600，含超管密码与 MCP Key）
+  环境配置: ${ENV_FILE}（600，含主密钥 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY）
   密钥主密钥: DOCSPACE_CREDENTIAL_ENCRYPTION_KEY（丢失将无法解密已保存的 MCP 密钥）
   日志: ${LOG_FILE}
 
@@ -1214,17 +1234,39 @@ print_summary() {
     admin_tip="  2. 管理后台端口 ${ADMIN_PORT} 不要对公网放行（当前只绑 127.0.0.1）"
   fi
 
+  local mcp_key_disp="${MCP_KEY:-(未取得；可在管理后台查看/重置)}"
+  local mcp_key_json="${MCP_KEY:-<未取得，请在管理后台生成后替换>}"
+  local mcp_json
+  mcp_json=$(cat <<JSON
+{
+  "mcpServers": {
+    "docspace": {
+      "url": "http://${PUBLIC_HOST}:${MCP_PORT}/mcp",
+      "headers": {"Authorization": "Bearer ${mcp_key_json}"}
+    }
+  }
+}
+JSON
+)
+
   cat <<EOF
 
 $(printf '%s' "$C_GRN")================ 部署完成（${plan}） ================$(printf '%s' "$C_RST")
 
 ${admin_lines}
   MCP 端点      http://${PUBLIC_HOST}:${MCP_PORT}/mcp
-  用户站点      http://${PUBLIC_HOST}:${ACCOUNT_PORT}
+  MCP Key       ${mcp_key_disp}
+  用户登录      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/login
+  用户注册      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register   （提交后需后台审核）
   初始凭据      ${CRED_FILE}（600，含超管密码与 MCP Key）
+
+$(printf '%s' "$C_YEL")MCP 客户端配置（整段复制到 Claude Desktop / Cursor 等客户端的 mcpServers）$(printf '%s' "$C_RST")
+
+${mcp_json}
 
   体检结果      警告 ${WARN_COUNT} 项，失败 ${FAIL_COUNT} 项
   部署日志      ${LOG_FILE}
+  主密钥        ${ENV_FILE} 里的 DOCSPACE_CREDENTIAL_ENCRYPTION_KEY（丢失则无法解密已存密钥）
 
 $(printf '%s' "$C_YEL")上线前请确认：$(printf '%s' "$C_RST")
 ${ports_line}

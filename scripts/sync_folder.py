@@ -1,27 +1,35 @@
 """本地目录 → 文档空间部门：增量同步（纯标准库，不装依赖、不连数据库）。
 
-走管理后台 HTTP 接口（`/api/admin/login` + `/api/admin/upload`），因此脚本可以跑在
-任意能访问管理后台的机器上：服务器本机、办公电脑都行，不依赖 MySQL/MinIO 连通性。
+两种认证方式，按有没有给同步密钥自动选择：
+
+1. 同步密钥（推荐，脚本专用）：`--sync-key` 或环境变量 `DOCSPACE_SYNC_KEY`。
+   走 `/api/sync/knowledge-bases`，不登录、不需要密码；密钥在后台「同步密钥」里可看可重置。
+   该接口没有"删除单个文档"，改内容只能整库清空后重传（本脚本即执行清空重传）。
+
+2. 后台账号（兼容旧用法）：`--user/--password`（或 `DOCSPACE_ADMIN_PASSWORD`）、`--token`。
+   走 `/api/admin/*`，按路径逐条增删，能跳过未变化的文件。
 
 用法:
   python3 scripts/sync_folder.py \\
       --server http://114.219.56.37:54932 \\
-      --user ry19 --password '后台密码' \\
+      --sync-key '后台复制的 64 位同步密钥' \\
       --dept 共享区 --src /home/TZagent/资料
 
   python3 scripts/sync_folder.py ... --watch 60          # 常驻，每 60 秒扫一次
   python3 scripts/sync_folder.py ... --dry-run           # 只打印不执行
   python3 scripts/sync_folder.py ... --dest-prefix 2026方案/   # 落到部门子目录
 
-同步规则（部门内路径唯一，改内容必须换文档 id）:
+账号模式的同步规则（部门内路径唯一，改内容必须换文档 id）:
   1. 远端没有该路径            → 上传（新增）
   2. 远端有、内容或修改时间变了 → 先删旧文档再上传（更新，doc_id 会变，QA/资产随旧文档消失）
   3. 远端有且未变              → 跳过
   4. 本地已删除的文件          → 只有 --delete-remote 时才删远端，且必须配 --dest-prefix
 
-密码建议放环境变量 DOCSPACE_ADMIN_PASSWORD，避免留在 shell 历史里。
+密钥模式的同步规则：每一轮都是「清空整库 → 分批全量上传」，因此 delete/hash/full 等参数不生效。
+密码与密钥都建议放环境变量，避免留在 shell 历史里。
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -33,6 +41,19 @@ from urllib import parse, request
 
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store"}
 STATE_DIR = ".docspace-sync"
+SYNC_BASE = "/api/sync/knowledge-bases"
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+# 与服务端 DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_* 对齐；两边不一致时服务端会返回 400。
+SYNC_MAX_FILES = _env_int("DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES", 100)
+SYNC_MAX_BATCH_MB = _env_int("DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB", 50)
 
 
 class ApiError(Exception):
@@ -301,10 +322,137 @@ def run_pass(args, client, state, prefix):
     return stats, failed
 
 
+class SyncKeyClient(object):
+    """同步密钥客户端：只走 `/api/sync/*`，不登录、不碰账号密码。"""
+
+    def __init__(self, server, key, timeout, max_files, max_batch_mb):
+        self.base = server.rstrip("/") + SYNC_BASE
+        self.key = key
+        self.timeout = timeout
+        self.max_files = max_files
+        self.max_bytes = max_batch_mb * 1024 * 1024
+
+    def _call(self, method, path, payload=None):
+        headers = {"Authorization": "Bearer " + self.key}
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        status, raw = _http(method, self.base + path, body, headers, self.timeout)
+        text = raw.decode("utf-8", "replace")
+        try:
+            data = json.loads(text) if text else None
+        except ValueError:
+            data = text
+        if status == 401:
+            raise ApiError("同步密钥无效或已停用（401）：请在后台「同步密钥」重新获取")
+        if status >= 400:
+            detail = data.get("detail") if isinstance(data, dict) else data
+            if isinstance(detail, dict):
+                detail = detail.get("message") or detail.get("code") or detail
+            raise ApiError("HTTP %s：%s" % (status, detail))
+        return data
+
+    def list_bases(self):
+        return self._call("GET", "") or {"items": []}
+
+    def clear(self, kb_id):
+        return self._call("POST", "/%d/clear" % kb_id) or {}
+
+    def upload(self, kb_id, documents):
+        return self._call("POST", "/%d/documents" % kb_id, {"documents": documents}) or {}
+
+
+def find_base(bases, name):
+    for item in bases:
+        if item.get("name") == name:
+            return item
+    visible = "、".join(i.get("name") or "" for i in bases) or "（无）"
+    raise ApiError("找不到名为 %r 的知识库；当前密钥可见：%s" % (name, visible))
+
+
+def flatten_paths(nodes, out):
+    for node in nodes or []:
+        if node.get("type") == "directory":
+            flatten_paths(node.get("children"), out)
+        else:
+            out.append(node.get("path"))
+
+
+def batches(items, max_files, max_bytes):
+    """按文件数与原始字节数切批；Base64 膨胀由服务端另行校验。"""
+    batch, size = [], 0
+    for path, data in items:
+        if batch and (len(batch) >= max_files or size + len(data) > max_bytes):
+            yield batch
+            batch, size = [], 0
+        batch.append((path, data))
+        size += len(data)
+    if batch:
+        yield batch
+
+
+def run_sync_pass(args, client, prefix):
+    """清空重传：同步接口不提供单文档删除，内容变化只能整库重来。"""
+    base = find_base((client.list_bases() or {}).get("items") or [], args.dept)
+    local = walk_local(args.src, args.ext_filter)
+    remote_paths = []
+    flatten_paths(base.get("children"), remote_paths)
+    print("  远端 %d 个文档，本地 %d 个文件；本轮将清空后全量重传" % (
+        len(remote_paths), len(local)))
+
+    if args.dry_run:
+        for item in local:
+            print("  [将上传] %s%s" % (prefix, item["rel"]))
+        stats = {"new": len(local), "upd": 0, "skip": 0, "del": len(remote_paths), "fail": 0}
+        return stats, []
+
+    cleared = client.clear(base["id"])
+    print("  已清空：删除 %s 个，剩余 %s 个" % (cleared.get("deleted"), cleared.get("remaining")))
+
+    payload = []
+    for item in local:
+        try:
+            with open(item["full"], "rb") as handle:
+                payload.append((prefix + item["rel"], handle.read()))
+        except OSError as exc:
+            print("  [读取失败] %s：%s" % (item["rel"], exc))
+
+    uploaded, failed, skipped = 0, 0, 0
+    failures = []
+    for batch in batches(payload, client.max_files, client.max_bytes):
+        documents = [{"path": path, "content_base64": base64.b64encode(data).decode()}
+                     for path, data in batch]
+        try:
+            out = client.upload(base["id"], documents)
+        except ApiError as exc:
+            failed += len(batch)
+            failures.extend((path, str(exc)) for path, _ in batch)
+            continue
+        rows = out.get("results") or []
+        for row in rows:
+            if row.get("error"):
+                failed += 1
+                failures.append((row.get("path"), row["error"]))
+            elif row.get("skipped"):
+                skipped += 1
+            else:
+                uploaded += 1
+        if not rows and out.get("failed"):
+            failed += len(batch)
+            failures.append(("（整批）", "服务端返回失败但未给出明细"))
+
+    stats = {"new": uploaded, "upd": 0, "skip": skipped,
+             "del": int(cleared.get("deleted") or 0), "fail": failed}
+    return stats, failures
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         description="把本地目录增量同步到文档空间某个部门（纯标准库，无需数据库）")
-    parser.add_argument("--server", required=True, help="管理后台地址，如 http://1.2.3.4:54932")
+    parser.add_argument("--server", required=True, help="服务地址，如 http://1.2.3.4:54932")
+    parser.add_argument("--sync-key",
+                        help="同步密钥（64 位十六进制）；不传则读环境变量 DOCSPACE_SYNC_KEY")
     parser.add_argument("--user", help="后台账号（admin/dept_admin）")
     parser.add_argument("--password", help="后台密码；不传则读环境变量 DOCSPACE_ADMIN_PASSWORD")
     parser.add_argument("--token", help="直接给 JWT，跳过登录")
@@ -329,11 +477,19 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if not os.path.isdir(args.src):
         sys.exit("源目录不存在：%s" % args.src)
-    if not args.token and not args.user:
-        sys.exit("缺少 --user/--password（或用 --token）")
-    args.password = args.password or os.environ.get("DOCSPACE_ADMIN_PASSWORD")
-    if not args.token and not args.password:
-        sys.exit("缺少密码：用 --password 或环境变量 DOCSPACE_ADMIN_PASSWORD")
+
+    sync_key = (args.sync_key or os.environ.get("DOCSPACE_SYNC_KEY") or "").strip()
+    if sync_key:
+        if len(sync_key) != 64 or any(c not in "0123456789abcdef" for c in sync_key):
+            sys.exit("同步密钥格式不对：应为 64 位小写十六进制，从后台「同步密钥」复制")
+        if args.delete_remote:
+            sys.exit("密钥模式本身就是整库清空重传，--delete-remote 无意义，请去掉")
+    else:
+        if not args.token and not args.user:
+            sys.exit("缺少同步密钥（--sync-key 或 DOCSPACE_SYNC_KEY），或改用 --user/--password")
+        args.password = args.password or os.environ.get("DOCSPACE_ADMIN_PASSWORD")
+        if not args.token and not args.password:
+            sys.exit("缺少密码：用 --password 或环境变量 DOCSPACE_ADMIN_PASSWORD")
 
     prefix = args.dest_prefix
     if prefix and not prefix.endswith("/"):
@@ -347,18 +503,27 @@ def main(argv=None):
                            for e in args.ext.split(",") if e.strip()}
 
     state_path = args.state or os.path.join(args.src, STATE_DIR, "state.json")
-    client = Client(args.server, args.user, args.password, args.token, args.timeout)
+    client = (
+        SyncKeyClient(args.server, sync_key, args.timeout, SYNC_MAX_FILES, SYNC_MAX_BATCH_MB)
+        if sync_key
+        else Client(args.server, args.user, args.password, args.token, args.timeout)
+    )
+    mode = "同步密钥（清空重传）" if sync_key else "后台账号（逐条增量）"
+    print("认证方式：%s" % mode)
 
     while True:
         print("[%s] 同步 %s → %s%s" % (time.strftime("%F %T"), args.src,
                                      args.dept, "/" + prefix.rstrip("/") if prefix else ""))
         state = load_state(state_path)
         try:
-            stats, failed = run_pass(args, client, state, prefix)
+            if sync_key:
+                stats, failed = run_sync_pass(args, client, prefix)
+            else:
+                stats, failed = run_pass(args, client, state, prefix)
         except ApiError as exc:
             print("同步中断：%s" % exc)
             stats, failed = {}, [(("-"), str(exc))]
-        if not args.dry_run and stats:
+        if not args.dry_run and stats and not sync_key:
             save_state(state_path, state)
         if stats:
             print("[%s] 新增 %d / 更新 %d / 跳过 %d / 删除 %d / 失败 %d" % (

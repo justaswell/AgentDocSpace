@@ -6,6 +6,15 @@
 
 每个企业超管（`admin`）和部门管理员（`dept_admin`）各有一条个人同步密钥，保存在 MySQL 的 `admin_sync_credentials` 表。后台「用户管理 → 我的同步密钥」可查看、复制自己的密钥，也可用管理登录 JWT 调用 `GET /api/admin/sync-key` 取得；该查看接口拒绝厂商代管和普通用户，响应禁止缓存。
 
+部署机上取同一把密钥（容器内执行，不经过浏览器）：
+
+```bash
+docker compose run --rm --no-deps --entrypoint python docspace -m scripts.sync_key --username <管理员用户名>
+docker compose run --rm --no-deps --entrypoint python docspace -m scripts.sync_key --username <管理员用户名> --json
+```
+
+`--json` 输出 `{"username", "user_id", "sync_key"}`，供部署脚本解析后写入 `.env` 的 `DOCSPACE_SYNC_KEY`。
+
 初始化规则：
 
 ```text
@@ -23,13 +32,15 @@ Content-Type: application/json
 
 权限根据密钥所属账号的**当前**角色、状态、企业及部门授权过滤。超管可操作本企业全部知识库；部门管理员可操作授权部门、共享区及资质库，与后台现有规则一致。普通用户、厂商、停用/已删除管理员、非管理员账号一律拒绝；部门授权变化在下一次请求生效。请求不能指定操作人或企业。
 
-`.env` 不再保存共享同步密钥或同步企业 ID，只控制上传额度和雪花节点号：
+`.env` 不再保存**共享**同步密钥或同步企业 ID，只控制上传额度和雪花节点号：
 
 ```dotenv
 DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_FILES=100
 DOCSPACE_KNOWLEDGE_BASE_SYNC_MAX_BATCH_MB=50
 DOCSPACE_ID_NODE_ID=0
 ```
+
+服务端不需要任何同步密钥环境变量。`DOCSPACE_SYNC_KEY` 只是给**运行同步脚本的机器**用的便利变量：一键部署会把超管的个人密钥写入部署机 `.env`（600），脚本读到即用；它不属于服务端配置，不参与鉴权判断。
 
 密钥只放请求头，不放 URL、文档或 Git 仓库。外部程序使用 HTTPS 地址。
 
@@ -137,6 +148,16 @@ POST /api/sync/knowledge-bases/{knowledge_base_id}/documents
 
 这是先清空、再上传的全量替换，期间会存在内容为空或仅上传部分的时间窗口。运行中的资质归集任务会阻止同步，请等待完成或通过原管理流程停止后执行。
 
+仓库自带脚本 `scripts/sync_folder.py`（纯标准库，无需安装依赖）已按上述顺序实现：
+
+```bash
+export DOCSPACE_SYNC_KEY='后台复制的 64 位同步密钥'
+python3 scripts/sync_folder.py --server https://<域名或IP> --dept 共享区 --src /path/to/资料 --dest-prefix 2026方案/ --dry-run
+python3 scripts/sync_folder.py --server https://<域名或IP> --dept 共享区 --src /path/to/资料 --dest-prefix 2026方案/
+```
+
+给 `--sync-key`（或环境变量 `DOCSPACE_SYNC_KEY`）即走本接口的「清空重传」，不保存本地状态、`--delete-remote` 等增量参数失效；不给密钥时回落到旧的账号模式（`/api/admin/*`，按路径逐条增删）。`--watch 60` 可常驻轮询。密钥模式的代价是每轮都会重建文档 ID，旧的 QA 与图片资产随旧文档失效。
+
 ## 错误与部署
 
 | HTTP 状态 | 含义 |
@@ -185,3 +206,5 @@ PYTHONPATH=src:. .venv/bin/python -m pytest integration_tests -q
 升级、质量门禁与验收说明见 [开发与验收约定](development-standards.md)。
 
 2026-10-14 m21 加固后，真实远端集成回归共 67 项通过，包含个人密钥并发初始化、提交密码变更后的密钥稳定性、部门审核与只读配置解析。
+
+> AI生成

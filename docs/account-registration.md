@@ -81,3 +81,5 @@ PYTHONPATH=src:. .venv/bin/python -m pytest integration_tests/test_accounts_remo
 具体业务分层、真实服务测试及质量检查命令见 [开发与验收约定](development-standards.md)。
 
 2026-10-14 m21 验收：默认真实远端集成测试 67 项通过；Python 变更格式/静态检查、8 个契约与服务模块类型检查、应用导入、Vue 格式检查和两个前端生产构建通过。测试数据已清理，服务保持停止；GitHub CI 配置尚未上传执行。
+
+> AI生成

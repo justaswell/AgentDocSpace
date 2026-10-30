@@ -40,3 +40,5 @@ PYTHONPATH=src:. .venv/bin/python -m pytest -q --tb=short
 本机测试前读取桌面环境配置，仅连接已授权 `docspacemac`、MinIO `test` 桶下的项目独立前缀。旧 `tests/` 中的 SQLite 测试属于历史测试，不直接运行。测试记录使用唯一前缀并依据本次创建的 ID 清理；不改已有账号的真实密码或权限。管理员密码持久变更和密钥生命周期在隔离部门管理员上验证。
 
 CI 已配置 `.github/workflows/quality.yml`：提交和 PR 运行静态/类型/应用导入与前端构建检查；真实服务回归仅手动触发，需要显式启用 `DOCSPACE_REMOTE_TESTS_ENABLED`、配置受保护的 `remote-tests` 环境和对应 `DOCSPACE_TEST_*` Secrets。远端库须由部署者先升级至 m21，CI 不自动迁移共享数据库；CI 不使用 SQLite 或本地存储替代远端服务。当前改动尚未上传，GitHub 工作流尚未在线执行。
+
+> AI生成

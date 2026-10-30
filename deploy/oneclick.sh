@@ -35,6 +35,8 @@ ACCOUNT_PORT=""
 PUBLIC_HOST=""
 ADMIN_USER=""
 ADMIN_PASSWORD=""
+MCP_KEY=""
+SYNC_KEY=""
 TENANT_NAME=""
 TENANT_ID_ARG=""
 CHECK_ONLY=0
@@ -1025,6 +1027,34 @@ run_bootstrap() {
   ok "基线数据就绪：租户 id=$TENANT_ID，超管=$ADMIN_USER"
 }
 
+# 读取超管同步密钥并写进 .env：给 scripts/sync_folder.py 这类脚本用，
+# 与登录密码无关（改密码不会变），也可在后台「同步密钥」里查看。
+fetch_sync_key() {
+  if [[ "$SKIP_INIT" -eq 1 ]]; then
+    SYNC_KEY=""
+    warn "已跳过初始化（--skip-init）：未读取同步密钥"
+    return 0
+  fi
+  info "读取超管同步密钥（脚本同步用）..."
+  local out key
+  out="$(cd "$DEPLOY_DIR" && docker compose run --rm --no-deps --entrypoint python docspace \
+        -m scripts.sync_key --username "$ADMIN_USER" --json 2>&1)" || {
+    printf '%s\n' "$out" >&2
+    warn "读取同步密钥失败（不影响部署）；可在后台「同步密钥」查看"
+    SYNC_KEY=""
+    return 0
+  }
+  key="$(printf '%s\n' "$out" | sed -n 's/.*"sync_key": *"\([^"]*\)".*/\1/p' | tail -n1)"
+  if [[ -z "$key" ]]; then
+    warn "未能解析同步密钥；可在后台「同步密钥」查看"
+    SYNC_KEY=""
+    return 0
+  fi
+  SYNC_KEY="$key"
+  env_set DOCSPACE_SYNC_KEY "$SYNC_KEY"
+  ok "同步密钥已写入 $ENV_FILE（DOCSPACE_SYNC_KEY，600）"
+}
+
 start_app() {
   info "启动应用（后端 + 管理后台 + 用户站点）..."
   (cd "$DEPLOY_DIR" && docker compose up -d docspace) || die "应用容器启动失败"
@@ -1125,6 +1155,7 @@ write_credentials() {
   fi
 
   local mcp_key_disp="${MCP_KEY:-(未取得；可在管理后台查看/重置)}"
+  local sync_key_disp="${SYNC_KEY:-（未读取；可在后台「同步密钥」查看）}"
   local mcp_key_json="${MCP_KEY:-<未取得，请在管理后台生成后替换>}"
   local mcp_json
   mcp_json=$(cat <<JSON
@@ -1155,6 +1186,14 @@ MCP（agent 接入）：
   API Key: ${mcp_key_disp}
   客户端配置（粘贴到 Claude Desktop / Cursor / 其他 MCP 客户端的 mcpServers）：
 ${mcp_json}
+
+脚本同步密钥（scripts/sync_folder.py 专用；与登录密码无关，改密码不变）：
+  密钥: ${sync_key_disp}
+  存放: ${ENV_FILE} 的 DOCSPACE_SYNC_KEY（600）
+  重新获取: 后台「同步密钥」，或执行
+            cd ${DEPLOY_DIR} && docker compose run --rm --no-deps --entrypoint python docspace -m scripts.sync_key --username ${ADMIN_USER}
+  同步用法: python3 scripts/sync_folder.py --server http://${PUBLIC_HOST}:${ADMIN_PORT} --sync-key "\$DOCSPACE_SYNC_KEY" --dept <部门名> --src <本地目录>
+            （密钥模式是「整库清空后全量重传」，先加 --dry-run 看清单）
 
 用户站点（普通用户，独立于管理后台）：
   注册: http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register   （提交后需后台「用户管理 → 注册审核」批准）
@@ -1259,6 +1298,7 @@ ${admin_lines}
   用户登录      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/login
   用户注册      http://${PUBLIC_HOST}:${ACCOUNT_PORT}/register   （提交后需后台审核）
   初始凭据      ${CRED_FILE}（600，含超管密码与 MCP Key）
+  同步密钥      ${ENV_FILE} 的 DOCSPACE_SYNC_KEY（600，脚本同步用；改密码不变）
 
 $(printf '%s' "$C_YEL")MCP 客户端配置（整段复制到 Claude Desktop / Cursor 等客户端的 mcpServers）$(printf '%s' "$C_RST")
 
@@ -1360,6 +1400,7 @@ run_migrations
 run_bootstrap
 start_app
 verify_deployment
+fetch_sync_key
 write_credentials
 setup_backup_cron
 

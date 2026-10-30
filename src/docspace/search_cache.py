@@ -1,4 +1,5 @@
 """搜索缓存（复用层②）：(tenant_id, query, regex, scope) → 结果，内存 + TTL。"""
+
 import time
 
 _MAX = 256

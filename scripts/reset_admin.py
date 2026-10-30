@@ -16,6 +16,7 @@
 密码只以 argon2 哈希落库，脚本不向终端回显明文。
 用法: python -m scripts.reset_admin
 """
+
 import sys
 from pathlib import Path
 
@@ -42,36 +43,48 @@ def reset_admin(session) -> int:
         return 1
     err = password_strength_error(password)
     if err:
-        print(f"错误: 配置的超管密码过弱（{err}），拒绝执行——请先在配置中改强，"
-              "勿用 admin123 等已知弱口令")
+        print(
+            f"错误: 配置的超管密码过弱（{err}），拒绝执行——请先在配置中改强，"
+            "勿用 admin123 等已知弱口令"
+        )
         return 1
     new_hash = hash_password(password)
 
-    legacy = session.query(User).filter(
-        User.role == "admin", User.username == _LEGACY_ADMIN_NAME,
-        User.is_deleted.is_(False)).first()
+    legacy = (
+        session.query(User)
+        .filter(
+            User.role == "admin", User.username == _LEGACY_ADMIN_NAME, User.is_deleted.is_(False)
+        )
+        .first()
+    )
     if legacy is not None:
         if legacy.username != username:
-            clash = session.query(User).filter(
-                User.username == username, User.id != legacy.id).first()
+            clash = (
+                session.query(User).filter(User.username == username, User.id != legacy.id).first()
+            )
             if clash is not None:
-                print(f"警告: 用户名 {username!r} 已被其他账号占用（id={clash.id}），"
-                      f"无法改名，超管保留原名 {legacy.username!r}，仅重置密码。"
-                      "处理占用后可重跑本脚本完成改名。")
+                print(
+                    f"警告: 用户名 {username!r} 已被其他账号占用（id={clash.id}），"
+                    f"无法改名，超管保留原名 {legacy.username!r}，仅重置密码。"
+                    "处理占用后可重跑本脚本完成改名。"
+                )
             else:
                 legacy.username = username
-                print(f"已改名: 旧默认超管 {_LEGACY_ADMIN_NAME} → {username}"
-                      f"（id={legacy.id}）")
+                print(f"已改名: 旧默认超管 {_LEGACY_ADMIN_NAME} → {username}（id={legacy.id}）")
         legacy.password_hash = new_hash
         session.commit()
         print("已重置该超管密码（argon2 哈希落库，不存明文）。")
-        print(f"完成。请用账号 {username} + 配置中的密码登录管理后台，"
-              "并尽快在「用户」页吊销旧泄露的 API key。")
+        print(
+            f"完成。请用账号 {username} + 配置中的密码登录管理后台，"
+            "并尽快在「用户」页吊销旧泄露的 API key。"
+        )
         return 0
 
-    target = session.query(User).filter(
-        User.role == "admin", User.username == username,
-        User.is_deleted.is_(False)).first()
+    target = (
+        session.query(User)
+        .filter(User.role == "admin", User.username == username, User.is_deleted.is_(False))
+        .first()
+    )
     if target is not None:
         target.password_hash = new_hash
         session.commit()

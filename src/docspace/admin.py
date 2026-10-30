@@ -1,16 +1,31 @@
 """管理后台 API（M4）：登录 + JWT 认证 + 工作台统计 + 各管理端点。"""
+
 import json
 import logging
 import mimetypes
 import time
 from urllib.parse import quote
 
-from fastapi import (APIRouter, Body, Depends, File, Form, Header,
-                     HTTPException, Response, UploadFile)
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from sqlalchemy import func
 
-from docspace.admin_auth import (create_token, decode_token, hash_password,
-                                 password_strength_error, verify_password)
+from docspace.admin_auth import (
+    create_token,
+    decode_token,
+    hash_password,
+    password_strength_error,
+    verify_password,
+)
 from docspace.config import settings
 from docspace.db import session_scope
 from docspace.models import AuditLog, Department, Document, Tenant, User
@@ -21,7 +36,7 @@ _logger = logging.getLogger("docspace.qualification")
 
 # VW-02: 登录频率限制（内存字典，5 分钟窗口内 5 次失败后锁定）
 _login_attempts: dict[str, list[float]] = {}
-_LOGIN_WINDOW = 300      # 5 分钟窗口
+_LOGIN_WINDOW = 300  # 5 分钟窗口
 _LOGIN_MAX_FAILURES = 5  # 5 次失败后锁定 5 分钟
 
 
@@ -29,12 +44,14 @@ async def _read_upload_limited(file: UploadFile) -> bytes:
     """最多读取上限 + 1 字节；拒绝大文件前不把整个临时文件载入内存。"""
     limit = settings.max_upload_mb * 1024 * 1024
     if file.size is not None and file.size > limit:
-        raise HTTPException(status_code=413,
-                            detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB")
+        raise HTTPException(
+            status_code=413, detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB"
+        )
     data = await file.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(status_code=413,
-                            detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB")
+        raise HTTPException(
+            status_code=413, detail=f"文件过大，单文件上限 {settings.max_upload_mb}MB"
+        )
     return data
 
 
@@ -58,8 +75,13 @@ def _auth_header(authorization: str | None = Header(default=None)) -> dict:
     if payload.get("role") != "vendor_admin":
         with session_scope() as session:
             u = session.query(User).filter(User.id == payload.get("user_id")).first()
-            if (u is None or u.is_deleted or u.status != "active"
-                    or u.role != payload.get("role") or u.tenant_id != payload.get("tenant_id")):
+            if (
+                u is None
+                or u.is_deleted
+                or u.status != "active"
+                or u.role != payload.get("role")
+                or u.tenant_id != payload.get("tenant_id")
+            ):
                 raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
     return payload
 
@@ -72,9 +94,12 @@ def _visible_user_or_403(session, payload: dict, uid: int) -> User:
     """
     tenant_id = _tenant_or_403(payload)
     role = payload.get("role")
-    user = session.query(User).filter(
-        User.id == uid, User.tenant_id == tenant_id,
-        User.is_deleted.is_(False)).with_for_update().first()
+    user = (
+        session.query(User)
+        .filter(User.id == uid, User.tenant_id == tenant_id, User.is_deleted.is_(False))
+        .with_for_update()
+        .first()
+    )
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
     if role in ("admin", "vendor_admin"):
@@ -89,8 +114,11 @@ def _visible_user_or_403(session, payload: dict, uid: int) -> User:
     if visible is None:
         return user
     from docspace.models import UserDepartment
-    dept_ids = {ud.department_id for ud in session.query(UserDepartment)
-                .filter(UserDepartment.user_id == user.id).all()}
+
+    dept_ids = {
+        ud.department_id
+        for ud in session.query(UserDepartment).filter(UserDepartment.user_id == user.id).all()
+    }
     if not (dept_ids & visible):
         raise HTTPException(status_code=403, detail="无权操作该用户")
     return user
@@ -107,7 +135,11 @@ def login(body: dict):
         raise HTTPException(status_code=429, detail="登录失败次数过多，请 5 分钟后重试")
     with session_scope() as session:
         user = session.query(User).filter(User.username == username).first()
-        if user is None or not user.password_hash or not verify_password(password, user.password_hash):
+        if (
+            user is None
+            or not user.password_hash
+            or not verify_password(password, user.password_hash)
+        ):
             _login_attempts[username] = attempts + [now]
             raise HTTPException(status_code=401, detail="用户名或密码错误")
         if user.is_deleted:  # D3：已删账号任何入口不可见
@@ -117,13 +149,21 @@ def login(body: dict):
             raise HTTPException(status_code=403, detail="账号已停用")
         # D5：仅 超管 / 部门管理员 / 厂商 可登录管理后台，普通用户走 MCP
         if user.role not in ("admin", "dept_admin", "vendor"):
-            raise HTTPException(status_code=403, detail="普通用户不可登录管理后台，请使用 API key 走 MCP 服务")
+            raise HTTPException(
+                status_code=403, detail="普通用户不可登录管理后台，请使用 API key 走 MCP 服务"
+            )
         # 登录成功，清除失败记录
         _login_attempts.pop(username, None)
         token = create_token(user.id, user.tenant_id, user.role, settings.admin_secret)
-        return {"token": token,
-                "user": {"id": user.id, "username": user.username,
-                         "role": user.role, "tenant_id": user.tenant_id}}
+        return {
+            "token": token,
+            "user": {
+                "id": user.id,
+                "username": user.username,
+                "role": user.role,
+                "tenant_id": user.tenant_id,
+            },
+        }
 
 
 @router.get("/me")
@@ -158,8 +198,16 @@ def change_password(body: dict, payload: dict = Depends(_auth_header)):
         if err:
             raise HTTPException(status_code=400, detail=f"新密码过弱：{err}")
         u.password_hash = hash_password(new_pw)
-        log(session, u.tenant_id, u.id, "password_change", "user", u.id,
-            detail=u.username, result="ok")
+        log(
+            session,
+            u.tenant_id,
+            u.id,
+            "password_change",
+            "user",
+            u.id,
+            detail=u.username,
+            result="ok",
+        )
         session.commit()
     return {"ok": True}
 
@@ -174,24 +222,41 @@ def dashboard(payload: dict = Depends(_auth_header)):
             depts = session.query(Department).count()
             # M9：使用用户数不含逻辑删除账号（已删账号任何入口不可见）
             users = session.query(User).filter(User.is_deleted.is_(False)).count()
-            storage = session.query(Document).with_entities(
-                func.sum(Document.size_bytes)).scalar() or 0
+            storage = (
+                session.query(Document).with_entities(func.sum(Document.size_bytes)).scalar() or 0
+            )
             audit_total = session.query(AuditLog).count()
-            return {"documents": docs, "departments": depts, "users": users,
-                    "storage_bytes": storage, "audit_total": audit_total}
+            return {
+                "documents": docs,
+                "departments": depts,
+                "users": users,
+                "storage_bytes": storage,
+                "audit_total": audit_total,
+            }
         docs = session.query(Document).filter(Document.tenant_id == tenant_id).count()
         depts = session.query(Department).filter(Department.tenant_id == tenant_id).count()
-        users = session.query(User).filter(
-            User.tenant_id == tenant_id, User.is_deleted.is_(False)).count()
-        storage = (session.query(func.sum(Document.size_bytes))
-                   .filter(Document.tenant_id == tenant_id).scalar()) or 0
-        audit_total = (session.query(AuditLog)
-                       .filter(AuditLog.tenant_id == tenant_id).count())
-        return {"documents": docs, "departments": depts, "users": users,
-                "storage_bytes": storage, "audit_total": audit_total}
+        users = (
+            session.query(User)
+            .filter(User.tenant_id == tenant_id, User.is_deleted.is_(False))
+            .count()
+        )
+        storage = (
+            session.query(func.sum(Document.size_bytes))
+            .filter(Document.tenant_id == tenant_id)
+            .scalar()
+        ) or 0
+        audit_total = session.query(AuditLog).filter(AuditLog.tenant_id == tenant_id).count()
+        return {
+            "documents": docs,
+            "departments": depts,
+            "users": users,
+            "storage_bytes": storage,
+            "audit_total": audit_total,
+        }
 
 
 # ---------- 客户管理端点（tenant 从 JWT 获取；vendor 进入实例见 Task 5） ----------
+
 
 def _tenant_or_403(payload: dict) -> int:
     tenant_id = payload.get("tenant_id")
@@ -212,26 +277,42 @@ def _visible_dept_ids(session, payload: dict) -> set[int] | None:
     if role == "vendor_admin":
         return None
     if role == "admin":
-        return {d.id for d in session.query(Department)
-                .filter(Department.tenant_id == tenant_id).all()}
+        return {
+            d.id for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
+        }
     from docspace.models import UserDepartment
-    dept_ids = {ud.department_id for ud in session.query(UserDepartment)
-                .filter(UserDepartment.user_id == payload.get("user_id")).all()}
-    shared = {d.id for d in session.query(Department)
-              .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True)).all()}
+
+    dept_ids = {
+        ud.department_id
+        for ud in session.query(UserDepartment)
+        .filter(UserDepartment.user_id == payload.get("user_id"))
+        .all()
+    }
+    shared = {
+        d.id
+        for d in session.query(Department)
+        .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True))
+        .all()
+    }
     if role == "dept_admin":
-        qd = (session.query(Department).filter(
-            Department.tenant_id == tenant_id,
-            Department.is_qualification.is_(True)).first())
+        qd = (
+            session.query(Department)
+            .filter(Department.tenant_id == tenant_id, Department.is_qualification.is_(True))
+            .first()
+        )
         if qd is not None:
             dept_ids.add(qd.id)
     return dept_ids | shared
 
 
 @router.get("/docs")
-def list_docs_admin(page: int | None = None, page_size: int = 10,
-                    keyword: str | None = None, dept: str | None = None,
-                    payload: dict = Depends(_auth_header)):
+def list_docs_admin(
+    page: int | None = None,
+    page_size: int = 10,
+    keyword: str | None = None,
+    dept: str | None = None,
+    payload: dict = Depends(_auth_header),
+):
     """文档列表。不传 page 时保持全量平铺返回（兼容旧调用）；
     传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。
     keyword 对 path/original_name 模糊匹配（LIKE，通配符已转义）；
@@ -249,56 +330,85 @@ def list_docs_admin(page: int | None = None, page_size: int = 10,
         if visible is not None:  # dept_admin 收窄（D9）；admin/vendor_admin 全量
             q = q.filter(Document.department_id.in_(visible))
         if dept:
-            dep = (session.query(Department)
-                   .filter(Department.tenant_id == tenant_id,
-                           Department.name == dept).first())
+            dep = (
+                session.query(Department)
+                .filter(Department.tenant_id == tenant_id, Department.name == dept)
+                .first()
+            )
             if dep is None:
                 raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
             if visible is not None and dep.id not in visible:
                 raise HTTPException(status_code=403, detail=f"无权访问该部门: {dept}")
             q = q.filter(Document.department_id == dep.id)
         if keyword:
-            kw = (keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
+            kw = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             kw = f"%{kw}%"
-            q = q.filter(or_(Document.path.like(kw, escape="\\"),
-                             Document.original_name.like(kw, escape="\\")))
+            q = q.filter(
+                or_(
+                    Document.path.like(kw, escape="\\"),
+                    Document.original_name.like(kw, escape="\\"),
+                )
+            )
         total = q.count()
         if page is not None:
             q = q.order_by(Document.id.desc())  # 分页需稳定排序：新文档在前
             q = q.offset((page - 1) * page_size).limit(page_size)
         docs = q.all()
-        dept_name = {d.id: d.name for d in session.query(Department)
-                     .filter(Department.tenant_id == tenant_id).all()}
+        dept_name = {
+            d.id: d.name
+            for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
+        }
         # M10：有资产的文档附首图缩略图 URL（index=1；图片文档=原文件，PDF/OOXML=
         # 首张内嵌图；仅当前页文档查询，无资产不查）
         from docspace.models import DocumentAsset
         from docspace.services import sign_asset_url
+
         thumb: dict[int, str] = {}
         has_assets: set[int] = set()
         if docs:
-            for a in (session.query(DocumentAsset)
-                      .filter(DocumentAsset.document_id.in_([d.id for d in docs]),
-                              DocumentAsset.index == 1).all()):
+            for a in (
+                session.query(DocumentAsset)
+                .filter(
+                    DocumentAsset.document_id.in_([d.id for d in docs]), DocumentAsset.index == 1
+                )
+                .all()
+            ):
                 thumb[a.document_id] = sign_asset_url(a)
             # R2：has_assets 供前端「解析」按钮判定（pending 图片文档或含资产）
-            has_assets = {r[0] for r in session.query(DocumentAsset.document_id)
-                          .filter(DocumentAsset.document_id.in_([d.id for d in docs])).all()}
-        items = [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
-                  "original_name": d.original_name,
-                  "format": d.format, "size_bytes": d.size_bytes, "status": d.status,
-                  "is_exportable": d.is_exportable,
-                  "thumb_url": thumb.get(d.id),
-                  "has_assets": d.id in has_assets,
-                  "updated_at": d.updated_at.isoformat()} for d in docs]
+            has_assets = {
+                r[0]
+                for r in session.query(DocumentAsset.document_id)
+                .filter(DocumentAsset.document_id.in_([d.id for d in docs]))
+                .all()
+            }
+        items = [
+            {
+                "id": d.id,
+                "path": d.path,
+                "dept": dept_name.get(d.department_id, "?"),
+                "original_name": d.original_name,
+                "format": d.format,
+                "size_bytes": d.size_bytes,
+                "status": d.status,
+                "is_exportable": d.is_exportable,
+                "thumb_url": thumb.get(d.id),
+                "has_assets": d.id in has_assets,
+                "updated_at": d.updated_at.isoformat(),
+            }
+            for d in docs
+        ]
         if page is None:
             return items
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/upload")
-async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(...),
-                           path: str | None = Form(None),
-                           payload: dict = Depends(_auth_header)):
+async def upload_doc_admin(
+    file: list[UploadFile] = File(...),
+    dept: str = Form(...),
+    path: str | None = Form(None),
+    payload: dict = Depends(_auth_header),
+):
     """批量上传（file 字段可多个，同批一个部门）。文件名即部门内相对路径，
     文件夹上传时前端以 webkitRelativePath 作文件名（含子目录）。逐文件独立
     事务：单个失败（如重复路径）返回 error 条目，不中断整批。每文件留审计。
@@ -312,8 +422,11 @@ async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         visible = _visible_dept_ids(session, payload)
-        dep = (session.query(Department)
-               .filter(Department.tenant_id == tenant_id, Department.name == dept).first())
+        dep = (
+            session.query(Department)
+            .filter(Department.tenant_id == tenant_id, Department.name == dept)
+            .first()
+        )
         if dep is None:
             raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
         if visible is not None and dep.id not in visible:
@@ -325,9 +438,16 @@ async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(
             p = path or (f.filename or "未命名")
             with session_scope() as session:
                 doc = ingest_document(session, tenant_id, dep.id, p, f.filename or p, data)
-                log(session, tenant_id, payload.get("user_id"), "upload", "document",
-                    doc.id, detail=p,
-                    result="ok" if doc.status == "ready" else "failed")
+                log(
+                    session,
+                    tenant_id,
+                    payload.get("user_id"),
+                    "upload",
+                    "document",
+                    doc.id,
+                    detail=p,
+                    result="ok" if doc.status == "ready" else "failed",
+                )
                 session.commit()
             results.append({"id": doc.id, "path": p, "status": doc.status})
         except HTTPException as e:
@@ -342,8 +462,11 @@ async def upload_doc_admin(file: list[UploadFile] = File(...), dept: str = Form(
 def patch_doc(doc_id: int, body: dict, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        doc = session.query(Document).filter(
-            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        doc = (
+            session.query(Document)
+            .filter(Document.id == doc_id, Document.tenant_id == tenant_id)
+            .first()
+        )
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         visible = _visible_dept_ids(session, payload)
@@ -377,8 +500,7 @@ def _delete_doc_full(session, doc: Document) -> None:
         _logger.warning("[删除] doc=%s 原文存储删除失败: %s", doc.id, e)
     _view_path(doc.id).unlink(missing_ok=True)
     # 图片资产跟随原文档生命周期（M8）：删对象存储文件（先收集后批量删元数据）
-    for asset in session.query(DocumentAsset).filter(
-            DocumentAsset.document_id == doc.id).all():
+    for asset in session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).all():
         try:
             storage.delete(doc.tenant_id, f"assets/{doc.id}/{asset.index:04d}.{asset.format}")
         except Exception as e:
@@ -389,6 +511,7 @@ def _delete_doc_full(session, doc: Document) -> None:
     session.query(Qualification).filter(Qualification.document_id == doc.id).delete()
     # M15: collect_tasks has document_id FK, must clean up before deleting doc
     from docspace.models import CollectTask
+
     session.query(CollectTask).filter(CollectTask.document_id == doc.id).delete()
     session.delete(doc)
 
@@ -397,8 +520,11 @@ def _delete_doc_full(session, doc: Document) -> None:
 def delete_doc(doc_id: int, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        doc = session.query(Document).filter(
-            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        doc = (
+            session.query(Document)
+            .filter(Document.id == doc_id, Document.tenant_id == tenant_id)
+            .first()
+        )
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         visible = _visible_dept_ids(session, payload)
@@ -424,8 +550,11 @@ def batch_delete_docs(body: dict, payload: dict = Depends(_auth_header)):
         visible = _visible_dept_ids(session, payload)
         found: dict[int, Document] = {}
         for did in doc_ids:
-            doc = session.query(Document).filter(
-                Document.id == did, Document.tenant_id == tenant_id).first()
+            doc = (
+                session.query(Document)
+                .filter(Document.id == did, Document.tenant_id == tenant_id)
+                .first()
+            )
             if doc is None:
                 continue
             if visible is not None and doc.department_id not in visible:
@@ -440,8 +569,16 @@ def batch_delete_docs(body: dict, payload: dict = Depends(_auth_header)):
                 continue
             try:
                 _delete_doc_full(session, doc)
-                log(session, tenant_id, payload.get("user_id"), "delete", "document",
-                    doc.id, detail=doc.path, result="ok")
+                log(
+                    session,
+                    tenant_id,
+                    payload.get("user_id"),
+                    "delete",
+                    "document",
+                    doc.id,
+                    detail=doc.path,
+                    result="ok",
+                )
                 session.commit()
                 deleted += 1
             except Exception:
@@ -458,8 +595,11 @@ def clear_department_docs(dep_id: int, payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        dep = session.query(Department).filter(
-            Department.id == dep_id, Department.tenant_id == tenant_id).first()
+        dep = (
+            session.query(Department)
+            .filter(Department.id == dep_id, Department.tenant_id == tenant_id)
+            .first()
+        )
         if dep is None:
             raise HTTPException(status_code=404, detail="部门不存在")
         visible = _visible_dept_ids(session, payload)
@@ -468,8 +608,16 @@ def clear_department_docs(dep_id: int, payload: dict = Depends(_auth_header)):
         docs = session.query(Document).filter(Document.department_id == dep_id).all()
         for doc in docs:
             _delete_doc_full(session, doc)
-            log(session, tenant_id, payload.get("user_id"), "delete", "document",
-                doc.id, detail=doc.path, result="ok")
+            log(
+                session,
+                tenant_id,
+                payload.get("user_id"),
+                "delete",
+                "document",
+                doc.id,
+                detail=doc.path,
+                result="ok",
+            )
         session.commit()
         return {"deleted": len(docs)}
 
@@ -489,8 +637,8 @@ def _can_transcribe(session, doc: Document) -> bool:
     if doc.format not in (formats.PDF | formats.OOXML | formats.LEGACY):
         return False
     from docspace.models import DocumentAsset
-    if session.query(DocumentAsset).filter(
-            DocumentAsset.document_id == doc.id).count() == 0:
+
+    if session.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).count() == 0:
         return False  # 无资产且无内嵌图 → 跳过（返回提示，不报错）
     vp = _view_path(doc.id)
     if vp.exists() and "转述" in vp.read_text(encoding="utf-8"):
@@ -544,13 +692,16 @@ def transcribe_docs(body: dict, payload: dict = Depends(_auth_header)):
         raise HTTPException(status_code=400, detail="doc_ids 不能为空")
     with session_scope() as session:
         visible = _visible_dept_ids(session, payload)
-        found = {d.id: d for d in session.query(DocModel).filter(
-            DocModel.id.in_(doc_ids), DocModel.tenant_id == tenant_id).all()}
+        found = {
+            d.id: d
+            for d in session.query(DocModel)
+            .filter(DocModel.id.in_(doc_ids), DocModel.tenant_id == tenant_id)
+            .all()
+        }
         # 可见性校验先于任何状态修改（任一越权 → 403，未提交任何变更）
         for did in doc_ids:
             doc = found.get(did)
-            if doc is not None and visible is not None \
-                    and doc.department_id not in visible:
+            if doc is not None and visible is not None and doc.department_id not in visible:
                 raise HTTPException(status_code=403, detail="无权操作该部门文档")
         todo: list[int] = []
         skipped: list[int] = []
@@ -567,8 +718,12 @@ def transcribe_docs(body: dict, payload: dict = Depends(_auth_header)):
     if todo:
         _spawn_transcribe(todo)  # 无待转述文档时不启动线程
     from docspace.services import _vision_configured
-    note = ("视觉 API 未配置，无法执行深度解析"
-            if (skipped and not todo and not _vision_configured()) else None)
+
+    note = (
+        "视觉 API 未配置，无法执行深度解析"
+        if (skipped and not todo and not _vision_configured())
+        else None
+    )
     return {"processing": todo, "skipped": skipped, "note": note}
 
 
@@ -581,8 +736,11 @@ def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        doc = session.query(Document).filter(
-            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        doc = (
+            session.query(Document)
+            .filter(Document.id == doc_id, Document.tenant_id == tenant_id)
+            .first()
+        )
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         visible = _visible_dept_ids(session, payload)
@@ -595,30 +753,42 @@ def download_doc(doc_id: int, payload: dict = Depends(_auth_header)):
             # file; reconstruct from ReadableView (view layer text).
             from docspace.services import _view_path, _read_view_lines
             from docspace.models import ReadableView
-            views = (session.query(ReadableView)
-                     .filter(ReadableView.document_id == doc.id)
-                     .order_by(ReadableView.page).all())
+
+            views = (
+                session.query(ReadableView)
+                .filter(ReadableView.document_id == doc.id)
+                .order_by(ReadableView.page)
+                .all()
+            )
             if not views:
-                raise HTTPException(status_code=404,
-                                    detail="源文件缺失，请重新上传")
+                raise HTTPException(status_code=404, detail="源文件缺失，请重新上传")
             vp = _view_path(doc.id)
             if not vp.exists():
-                raise HTTPException(status_code=404,
-                                    detail="源文件缺失，请重新上传")
+                raise HTTPException(status_code=404, detail="源文件缺失，请重新上传")
             parts = []
             for v in views:
                 parts.append("\n".join(_read_view_lines(vp, v.line_start, v.line_count)))
             data = "\n".join(parts).encode("utf-8")
-        log(session, tenant_id, payload.get("user_id"), "download", "document",
-            doc.id, detail=doc.path, result="ok")
+        log(
+            session,
+            tenant_id,
+            payload.get("user_id"),
+            "download",
+            "document",
+            doc.id,
+            detail=doc.path,
+            result="ok",
+        )
         session.commit()
     media_type = mimetypes.guess_type(doc.original_name)[0] or "application/octet-stream"
     disposition = f"attachment; filename*=UTF-8''{quote(doc.original_name)}"
     # attachment（浏览器只下载不渲染）+ nosniff：即便上传的是 html/svg，
     # 也不会在本站源上被当成页面执行（矢量文档的原文件仍原样保留可下载）
-    return Response(content=data, media_type=media_type,
-                    headers={"Content-Disposition": disposition,
-                             "X-Content-Type-Options": "nosniff"})
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition, "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/docs/{doc_id}/assets")
@@ -630,19 +800,33 @@ def list_doc_assets(doc_id: int, payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        doc = session.query(Document).filter(
-            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        doc = (
+            session.query(Document)
+            .filter(Document.id == doc_id, Document.tenant_id == tenant_id)
+            .first()
+        )
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         visible = _visible_dept_ids(session, payload)
         if visible is not None and doc.department_id not in visible:
             raise HTTPException(status_code=403, detail="无权操作该部门文档")
-        assets = (session.query(DocumentAsset)
-                  .filter(DocumentAsset.document_id == doc_id)
-                  .order_by(DocumentAsset.index).all())
-        return [{"index": a.index, "page": a.page, "format": a.format,
-                 "size_bytes": a.size_bytes, "mime": a.mime,
-                 "url": sign_asset_url(a)} for a in assets]
+        assets = (
+            session.query(DocumentAsset)
+            .filter(DocumentAsset.document_id == doc_id)
+            .order_by(DocumentAsset.index)
+            .all()
+        )
+        return [
+            {
+                "index": a.index,
+                "page": a.page,
+                "format": a.format,
+                "size_bytes": a.size_bytes,
+                "mime": a.mime,
+                "url": sign_asset_url(a),
+            }
+            for a in assets
+        ]
 
 
 @router.post("/departments")
@@ -652,11 +836,15 @@ def create_department(body: dict, payload: dict = Depends(_auth_header)):
     if not name:
         raise HTTPException(status_code=400, detail="部门名不能为空")
     with session_scope() as session:
-        if session.query(Department).filter(
-                Department.tenant_id == tenant_id, Department.name == name).first():
+        if (
+            session.query(Department)
+            .filter(Department.tenant_id == tenant_id, Department.name == name)
+            .first()
+        ):
             raise HTTPException(status_code=409, detail="部门已存在")
-        dep = Department(tenant_id=tenant_id, name=name,
-                         is_shared=bool(body.get("is_shared", False)))
+        dep = Department(
+            tenant_id=tenant_id, name=name, is_shared=bool(body.get("is_shared", False))
+        )
         session.add(dep)
         session.commit()
         return {"id": dep.id, "name": dep.name}
@@ -668,29 +856,34 @@ def delete_department(dep_id: int, payload: dict = Depends(_auth_header)):
     与用户编辑功能同批上线，避免「删不掉也移不走」）。"""
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        dep = session.query(Department).filter(
-            Department.id == dep_id, Department.tenant_id == tenant_id).first()
+        dep = (
+            session.query(Department)
+            .filter(Department.id == dep_id, Department.tenant_id == tenant_id)
+            .first()
+        )
         if dep is None:
             raise HTTPException(status_code=404, detail="部门不存在")
         doc_cnt = session.query(Document).filter(Document.department_id == dep_id).count()
         if doc_cnt:
-            raise HTTPException(status_code=409,
-                                detail=f"部门下还有 {doc_cnt} 篇文档，无法删除")
+            raise HTTPException(status_code=409, detail=f"部门下还有 {doc_cnt} 篇文档，无法删除")
         from docspace.models import UserDepartment
-        user_cnt = (session.query(UserDepartment)
-                    .filter(UserDepartment.department_id == dep_id).count())
+
+        user_cnt = (
+            session.query(UserDepartment).filter(UserDepartment.department_id == dep_id).count()
+        )
         if user_cnt:
             raise HTTPException(
-                status_code=409,
-                detail=f"部门下还有 {user_cnt} 个用户，请先重新指派或删除用户")
+                status_code=409, detail=f"部门下还有 {user_cnt} 个用户，请先重新指派或删除用户"
+            )
         session.delete(dep)
         session.commit()
         return {"ok": True}
 
 
 @router.get("/departments")
-def list_departments(page: int | None = None, page_size: int = 15,
-                     payload: dict = Depends(_auth_header)):
+def list_departments(
+    page: int | None = None, page_size: int = 15, payload: dict = Depends(_auth_header)
+):
     """部门列表（含文档数）。D9：dept_admin 仅返回其可见部门（指定部门 + 共享区），
     admin/vendor_admin 全量——前端部门下拉（Docs 上传/WIKI）联动收窄，前端零改动。
     M10：可选 page/page_size 分页（不传 = 全量数组，兼容旧调用）；
@@ -708,19 +901,23 @@ def list_departments(page: int | None = None, page_size: int = 15,
         rows = []
         for dep in depts:
             cnt = session.query(Document).filter(Document.department_id == dep.id).count()
-            rows.append({"id": dep.id, "name": dep.name, "is_shared": dep.is_shared,
-                         "doc_count": cnt})
+            rows.append(
+                {"id": dep.id, "name": dep.name, "is_shared": dep.is_shared, "doc_count": cnt}
+            )
         if page is None:
             return rows
         total = len(rows)
         start = (page - 1) * page_size
-        return {"total": total, "page": page, "page_size": page_size,
-                "items": rows[start:start + page_size]}
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": rows[start : start + page_size],
+        }
 
 
 @router.get("/users")
-def list_users(page: int | None = None, page_size: int = 15,
-               payload: dict = Depends(_auth_header)):
+def list_users(page: int | None = None, page_size: int = 15, payload: dict = Depends(_auth_header)):
     """用户列表。D3：过滤已删除；D9：仅 dept_admin 视角按可见部门交集收窄
     （admin/vendor_admin 全量——含 D8 新建的无部门关联超管）。
     M10：可选 page/page_size 分页（不传 = 全量数组，兼容旧调用）；
@@ -732,30 +929,51 @@ def list_users(page: int | None = None, page_size: int = 15,
         raise HTTPException(status_code=400, detail="page 必须 ≥ 1")
     page_size = max(1, min(page_size, 200))
     with session_scope() as session:
-        q = session.query(User).filter(User.tenant_id == tenant_id,
-                                       User.is_deleted.is_(False))
+        q = session.query(User).filter(User.tenant_id == tenant_id, User.is_deleted.is_(False))
         users = q.all()
         visible = None
         if payload.get("role") == "dept_admin":
             visible = _visible_dept_ids(session, payload)
         from docspace.models import SelfServiceAccount
-        accounts = {a.user_id: a for a in session.query(SelfServiceAccount).filter(SelfServiceAccount.tenant_id == tenant_id)}
+
+        accounts = {
+            a.user_id: a
+            for a in session.query(SelfServiceAccount).filter(
+                SelfServiceAccount.tenant_id == tenant_id
+            )
+        }
         rows = []
         for u in users:
             if u.role == "admin":
                 # D8：超管恒全部门，dept_admin 隐式可见（不依赖 UserDepartment）
                 dept_ids = []
-                rows.append({"id": u.id, "username": u.username, "role": u.role,
-                             "status": u.status, "has_key": bool(u.api_key_hash),
-                             "department_ids": dept_ids})
+                rows.append(
+                    {
+                        "id": u.id,
+                        "username": u.username,
+                        "role": u.role,
+                        "status": u.status,
+                        "has_key": bool(u.api_key_hash),
+                        "department_ids": dept_ids,
+                    }
+                )
                 continue
-            dept_ids = [ud.department_id for ud in session.query(UserDepartment)
-                        .filter(UserDepartment.user_id == u.id).all()]
+            dept_ids = [
+                ud.department_id
+                for ud in session.query(UserDepartment).filter(UserDepartment.user_id == u.id).all()
+            ]
             if visible is not None and not (set(dept_ids) & visible):
                 continue  # dept_admin：无部门交集的用户不可见
-            rows.append({"id": u.id, "username": u.username, "role": u.role,
-                         "status": u.status, "has_key": bool(u.api_key_hash),
-                         "department_ids": dept_ids})
+            rows.append(
+                {
+                    "id": u.id,
+                    "username": u.username,
+                    "role": u.role,
+                    "status": u.status,
+                    "has_key": bool(u.api_key_hash),
+                    "department_ids": dept_ids,
+                }
+            )
         for row in rows:
             account = accounts.get(row["id"])
             row["email"] = account.email if account else None
@@ -764,12 +982,15 @@ def list_users(page: int | None = None, page_size: int = 15,
             return rows
         total = len(rows)
         start = (page - 1) * page_size
-        return {"total": total, "page": page, "page_size": page_size,
-                "items": rows[start:start + page_size]}
+        return {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "items": rows[start : start + page_size],
+        }
 
 
-def _validate_user_departments(session, payload: dict, role: str,
-                               dept_ids: list[int]) -> list[int]:
+def _validate_user_departments(session, payload: dict, role: str, dept_ids: list[int]) -> list[int]:
     """用户部门校验（create_user / patch_user 共用，返回实际存储的 department_ids）。
 
     与 M9 D8 规则一致：admin 不接收/不存储 UserDepartment（恒为全部门）；
@@ -781,10 +1002,12 @@ def _validate_user_departments(session, payload: dict, role: str,
         # D8：超管恒为全部门，不接收/不存储 UserDepartment
         # 同时清理历史残留（seed.py 旧版曾给 admin 绑定部门）
         from docspace.models import UserDepartment, User
+
         admin_uids = [u.id for u in session.query(User.id).filter(User.role == "admin").all()]
         if admin_uids:
-            session.query(UserDepartment).filter(
-                UserDepartment.user_id.in_(admin_uids)).delete(synchronize_session=False)
+            session.query(UserDepartment).filter(UserDepartment.user_id.in_(admin_uids)).delete(
+                synchronize_session=False
+            )
         return []
     if role == "dept_admin":
         if not dept_ids:
@@ -796,14 +1019,18 @@ def _validate_user_departments(session, payload: dict, role: str,
             raise HTTPException(status_code=400, detail="普通用户须至少选择一个部门")
         if visible is not None and not set(dept_ids) <= visible:
             raise HTTPException(status_code=403, detail="含无权指定的部门")
-    existing = {d.id for d in session.query(Department)
-                .filter(Department.tenant_id == tenant_id).all()}
+    existing = {
+        d.id for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
+    }
     if not set(dept_ids) <= existing:
         raise HTTPException(status_code=400, detail="部门不存在")
     # 共享区自动对所有用户可见（D4/D6），不作为「所属部门」显式指定
-    shared_ids = {d.id for d in session.query(Department)
-                  .filter(Department.tenant_id == tenant_id,
-                          Department.is_shared.is_(True)).all()}
+    shared_ids = {
+        d.id
+        for d in session.query(Department)
+        .filter(Department.tenant_id == tenant_id, Department.is_shared.is_(True))
+        .all()
+    }
     if set(dept_ids) & shared_ids:
         raise HTTPException(status_code=400, detail="共享区自动对所有用户可见，无需选择")
     return dept_ids
@@ -830,8 +1057,7 @@ def create_user(body: dict, response: Response, payload: dict = Depends(_auth_he
         dept_ids = _validate_user_departments(session, payload, role, dept_ids)
         if session.query(User).filter(User.username == username).first():
             raise HTTPException(status_code=409, detail="用户名已存在")
-        user = User(tenant_id=tenant_id, username=username, role=role,
-                    status="active")
+        user = User(tenant_id=tenant_id, username=username, role=role, status="active")
         session.add(user)
         session.flush()
         for did in dept_ids:
@@ -856,14 +1082,24 @@ def delete_user(uid: int, payload: dict = Depends(_auth_header)):
         old_name = user.username
         user.is_deleted = True
         from docspace.credentials import revoke_user_key
+
         revoke_user_key(session, user)
         from docspace.models import AccountSession
+
         session.query(AccountSession).filter(AccountSession.user_id == uid).delete()
         # 释放原用户名（截断防超 String(128)）
         new_name = f"{old_name}__deleted_{user.id}"
         user.username = new_name[:128]
-        log(session, tenant_id, payload.get("user_id"), "user_delete", "user",
-            user.id, detail=old_name, result="ok")
+        log(
+            session,
+            tenant_id,
+            payload.get("user_id"),
+            "user_delete",
+            "user",
+            user.id,
+            detail=old_name,
+            result="ok",
+        )
         session.commit()
         return {"ok": True, "username": old_name}
 
@@ -888,6 +1124,7 @@ def generate_key(uid: int, response: Response, payload: dict = Depends(_auth_hea
 @router.get("/users/{uid}/key")
 def view_key(uid: int, response: Response, payload: dict = Depends(_auth_header)):
     from docspace.credentials import read_user_key
+
     response.headers["Cache-Control"] = "no-store"
     with session_scope() as session:
         if uid == payload.get("user_id") and payload.get("role") == "admin":
@@ -911,6 +1148,7 @@ def revoke_key(uid: int, payload: dict = Depends(_auth_header)):
     with session_scope() as session:
         user = _visible_user_or_403(session, payload, uid)
         from docspace.credentials import revoke_user_key
+
         revoke_user_key(session, user)
         session.commit()
         return {"ok": True, "username": user.username}
@@ -940,6 +1178,7 @@ def patch_user(uid: int, body: dict, payload: dict = Depends(_auth_header)):
             user.status = body["status"]
         if user.status != "active" or new_role != user.role:
             from docspace.models import AccountSession
+
             session.query(AccountSession).filter(AccountSession.user_id == uid).delete()
         if "username" in body:
             name = (body["username"] or "").strip()
@@ -951,14 +1190,14 @@ def patch_user(uid: int, body: dict, payload: dict = Depends(_auth_header)):
         # 部门变更（显式传 department_ids 或角色变更后原关联不再适用）→ 先删后插
         if "department_ids" in body or new_role != user.role:
             dept_ids = _validate_user_departments(
-                session, payload, new_role, list(body.get("department_ids") or []))
+                session, payload, new_role, list(body.get("department_ids") or [])
+            )
             session.query(UserDepartment).filter(UserDepartment.user_id == uid).delete()
             for did in dept_ids:
                 session.add(UserDepartment(user_id=uid, department_id=did))
         user.role = new_role
         session.commit()
-        return {"id": user.id, "username": user.username,
-                "status": user.status, "role": user.role}
+        return {"id": user.id, "username": user.username, "status": user.status, "role": user.role}
 
 
 @router.get("/docs/{doc_id}/view")
@@ -969,8 +1208,11 @@ def view_doc_text(doc_id: int, payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        doc = session.query(Document).filter(
-            Document.id == doc_id, Document.tenant_id == tenant_id).first()
+        doc = (
+            session.query(Document)
+            .filter(Document.id == doc_id, Document.tenant_id == tenant_id)
+            .first()
+        )
         if doc is None:
             raise HTTPException(status_code=404, detail="文档不存在")
         visible = _visible_dept_ids(session, payload)
@@ -978,16 +1220,23 @@ def view_doc_text(doc_id: int, payload: dict = Depends(_auth_header)):
             raise HTTPException(status_code=403, detail="无权操作该部门文档")
         p = _view_path(doc_id)
         if not p.exists():
-            return {"id": doc_id, "status": doc.status, "content": "",
-                    "note": "文档尚未生成可读视图（pending/failed）"}
+            return {
+                "id": doc_id,
+                "status": doc.status,
+                "content": "",
+                "note": "文档尚未生成可读视图（pending/failed）",
+            }
         content = p.read_text(encoding="utf-8")
     return {"id": doc_id, "status": doc.status, "content": content}
 
 
 @router.get("/qa")
-def list_qa(page: int | None = None, page_size: int = 20,
-             search: str | None = None,
-             payload: dict = Depends(_auth_header)):
+def list_qa(
+    page: int | None = None,
+    page_size: int = 20,
+    search: str | None = None,
+    payload: dict = Depends(_auth_header),
+):
     """QA 问答对列表。不传 page 时返回全量数组（兼容旧行为）；
     传 page 时返回分页结构 {items, total, page, page_size}。
     search 可选：模糊匹配 question 字段。"""
@@ -1004,8 +1253,9 @@ def list_qa(page: int | None = None, page_size: int = 20,
                 raise HTTPException(status_code=400, detail="page 必须 >= 1")
             page_size = max(1, min(page_size, 200))
             total = q.count()
-            rows = (q.order_by(QaPair.id.desc())
-                    .offset((page - 1) * page_size).limit(page_size).all())
+            rows = (
+                q.order_by(QaPair.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+            )
         else:
             rows = q.order_by(QaPair.id.desc()).all()
 
@@ -1016,27 +1266,33 @@ def list_qa(page: int | None = None, page_size: int = 20,
                 doc_ids = json.loads(qa.doc_ids)
             except json.JSONDecodeError:
                 doc_ids = []
-            q_assets = (session.query(DocumentAsset)
-                        .filter(DocumentAsset.document_id.in_(doc_ids or [0])))
+            q_assets = session.query(DocumentAsset).filter(
+                DocumentAsset.document_id.in_(doc_ids or [0])
+            )
             if visible is not None:
-                q_assets = (q_assets.join(Document, Document.id == DocumentAsset.document_id)
-                            .filter(Document.department_id.in_(visible)))
-            assets = (q_assets.order_by(DocumentAsset.document_id,
-                                        DocumentAsset.index).all())
-            items.append({"id": qa.id, "question": qa.question,
-                          "answer_summary": qa.answer_summary,
-                          "snippet": qa.snippet, "hit_count": qa.hit_count,
-                          "doc_ids": sorted(doc_ids or []),
-                          "images": [sign_asset_url(a) for a in assets],
-                          "created_at": qa.created_at.isoformat()})
+                q_assets = q_assets.join(Document, Document.id == DocumentAsset.document_id).filter(
+                    Document.department_id.in_(visible)
+                )
+            assets = q_assets.order_by(DocumentAsset.document_id, DocumentAsset.index).all()
+            items.append(
+                {
+                    "id": qa.id,
+                    "question": qa.question,
+                    "answer_summary": qa.answer_summary,
+                    "snippet": qa.snippet,
+                    "hit_count": qa.hit_count,
+                    "doc_ids": sorted(doc_ids or []),
+                    "images": [sign_asset_url(a) for a in assets],
+                    "created_at": qa.created_at.isoformat(),
+                }
+            )
         if page is not None:
             return {"items": items, "total": total, "page": page, "page_size": page_size}
         return items
 
 
 @router.put("/qa/{qa_id}")
-def update_qa(qa_id: int, body: dict = Body(...),
-             payload: dict = Depends(_auth_header)):
+def update_qa(qa_id: int, body: dict = Body(...), payload: dict = Depends(_auth_header)):
     """编辑问答对（question / answer_summary / snippet）。
     改 question 时重算 embedding（M18）。"""
     from docspace.models import QaPair
@@ -1044,8 +1300,7 @@ def update_qa(qa_id: int, body: dict = Body(...),
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        qa = (session.query(QaPair)
-              .filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first())
+        qa = session.query(QaPair).filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first()
         if qa is None:
             raise HTTPException(status_code=404, detail="问答对不存在")
         new_question = body.get("question")
@@ -1072,8 +1327,7 @@ def delete_qa(qa_id: int, payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        qa = (session.query(QaPair)
-              .filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first())
+        qa = session.query(QaPair).filter(QaPair.id == qa_id, QaPair.tenant_id == tenant_id).first()
         if qa is None:
             raise HTTPException(status_code=404, detail="问答对不存在")
         session.delete(qa)
@@ -1088,24 +1342,30 @@ def export_qa(payload: dict = Depends(_auth_header)):
 
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        rows = (session.query(QaPair)
-                .filter(QaPair.tenant_id == tenant_id)
-                .order_by(QaPair.id).all())
+        rows = session.query(QaPair).filter(QaPair.tenant_id == tenant_id).order_by(QaPair.id).all()
         items = []
         for qa in rows:
             try:
                 doc_ids = json.loads(qa.doc_ids)
             except json.JSONDecodeError:
                 doc_ids = []
-            items.append({"id": qa.id, "question": qa.question,
-                          "answer_summary": qa.answer_summary,
-                          "snippet": qa.snippet, "hit_count": qa.hit_count,
-                          "doc_ids": sorted(doc_ids or []),
-                          "created_at": qa.created_at.isoformat(),
-                          "updated_at": qa.updated_at.isoformat() if hasattr(qa, 'updated_at') else None})
-        return Response(content=json.dumps(items, ensure_ascii=False, indent=2),
-                         media_type="application/json",
-                         headers={"Content-Disposition": "attachment; filename=qa_export.json"})
+            items.append(
+                {
+                    "id": qa.id,
+                    "question": qa.question,
+                    "answer_summary": qa.answer_summary,
+                    "snippet": qa.snippet,
+                    "hit_count": qa.hit_count,
+                    "doc_ids": sorted(doc_ids or []),
+                    "created_at": qa.created_at.isoformat(),
+                    "updated_at": qa.updated_at.isoformat() if hasattr(qa, "updated_at") else None,
+                }
+            )
+        return Response(
+            content=json.dumps(items, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": "attachment; filename=qa_export.json"},
+        )
 
 
 @router.post("/qa/cleanup")
@@ -1131,9 +1391,14 @@ def clear_qa(payload: dict = Depends(_auth_header)):
 
 
 @router.get("/audit")
-def list_audit(action: str | None = None, user_id: int | None = None,
-               page: int | None = None, page_size: int = 15, limit: int = 100,
-               payload: dict = Depends(_auth_header)):
+def list_audit(
+    action: str | None = None,
+    user_id: int | None = None,
+    page: int | None = None,
+    page_size: int = 15,
+    limit: int = 100,
+    payload: dict = Depends(_auth_header),
+):
     """审计日志。不传 page 时保持旧行为（按 limit 截断返回数组，兼容 Dashboard）；
     传 page 时启用分页：{"items": [...], "total", "page", "page_size"}。"""
     from docspace.models import AuditLog, User
@@ -1143,9 +1408,11 @@ def list_audit(action: str | None = None, user_id: int | None = None,
     page_size = max(1, min(page_size, 200))
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
-        q = (session.query(AuditLog, User.username)
-             .outerjoin(User, AuditLog.user_id == User.id)
-             .filter(AuditLog.tenant_id == tenant_id))
+        q = (
+            session.query(AuditLog, User.username)
+            .outerjoin(User, AuditLog.user_id == User.id)
+            .filter(AuditLog.tenant_id == tenant_id)
+        )
         if action:
             q = q.filter(AuditLog.action == action)
         if user_id:
@@ -1154,18 +1421,36 @@ def list_audit(action: str | None = None, user_id: int | None = None,
         if page is not None:
             total = q.count()
             rows = q.offset((page - 1) * page_size).limit(page_size).all()
-            items = [{"id": r.id, "user_id": r.user_id, "username": uname or "—",
-                      "action": r.action,
-                      "object_type": r.object_type, "object_id": r.object_id,
-                      "detail": r.detail, "result": r.result,
-                      "created_at": r.created_at.isoformat()} for r, uname in rows]
+            items = [
+                {
+                    "id": r.id,
+                    "user_id": r.user_id,
+                    "username": uname or "—",
+                    "action": r.action,
+                    "object_type": r.object_type,
+                    "object_id": r.object_id,
+                    "detail": r.detail,
+                    "result": r.result,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r, uname in rows
+            ]
             return {"items": items, "total": total, "page": page, "page_size": page_size}
         rows = q.limit(limit).all()
-        return [{"id": r.id, "user_id": r.user_id, "username": uname or "—",
-                 "action": r.action,
-                 "object_type": r.object_type, "object_id": r.object_id,
-                 "detail": r.detail, "result": r.result,
-                 "created_at": r.created_at.isoformat()} for r, uname in rows]
+        return [
+            {
+                "id": r.id,
+                "user_id": r.user_id,
+                "username": uname or "—",
+                "action": r.action,
+                "object_type": r.object_type,
+                "object_id": r.object_id,
+                "detail": r.detail,
+                "result": r.result,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r, uname in rows
+        ]
 
 
 @router.get("/usage")
@@ -1176,65 +1461,85 @@ def usage(payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         flush_usage(session)  # 内存计数落库
-        mcp_calls = (session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
-                     .filter(UsageSample.tenant_id == tenant_id).scalar()) or 0
-        samples = (session.query(UsageSample)
-                   .filter(UsageSample.tenant_id == tenant_id)
-                   .order_by(UsageSample.sampled_at.asc()).all())
-        bandwidth = [{"ts": s.sampled_at.isoformat(), "bytes_in": s.bytes_in,
-                      "bytes_out": s.bytes_out, "calls": s.mcp_calls} for s in samples]
-        storage_rows = (session.query(Department.name, func.sum(Document.size_bytes))
-                        .join(Document, Document.department_id == Department.id)
-                        .filter(Department.tenant_id == tenant_id)
-                        .group_by(Department.id).all())
-        return {"mcp_calls": mcp_calls,
-                "bandwidth": bandwidth,
-                "storage_by_dept": [{"dept": n, "bytes": b or 0} for n, b in storage_rows]}
+        mcp_calls = (
+            session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
+            .filter(UsageSample.tenant_id == tenant_id)
+            .scalar()
+        ) or 0
+        samples = (
+            session.query(UsageSample)
+            .filter(UsageSample.tenant_id == tenant_id)
+            .order_by(UsageSample.sampled_at.asc())
+            .all()
+        )
+        bandwidth = [
+            {
+                "ts": s.sampled_at.isoformat(),
+                "bytes_in": s.bytes_in,
+                "bytes_out": s.bytes_out,
+                "calls": s.mcp_calls,
+            }
+            for s in samples
+        ]
+        storage_rows = (
+            session.query(Department.name, func.sum(Document.size_bytes))
+            .join(Document, Document.department_id == Department.id)
+            .filter(Department.tenant_id == tenant_id)
+            .group_by(Department.id)
+            .all()
+        )
+        return {
+            "mcp_calls": mcp_calls,
+            "bandwidth": bandwidth,
+            "storage_by_dept": [{"dept": n, "bytes": b or 0} for n, b in storage_rows],
+        }
 
 
 @router.get("/settings")
 def get_settings(payload: dict = Depends(_auth_header)):
     # 受限代管模式：厂商（未进入实例的 vendor 角色）不可读/改全局配置
     if payload.get("role") == "vendor" and not settings.vendor_full_access:
-        raise HTTPException(status_code=403,
-                            detail="受限代管模式：厂商不可访问系统设置")
+        raise HTTPException(status_code=403, detail="受限代管模式：厂商不可访问系统设置")
     # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
-    return {"vision_configured": bool(settings.vision_base_url),
-            "vision_model": settings.vision_model,
-            "vision_api_key_set": bool(settings.vision_api_key),
-            "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
-            "llm_model": settings.llm_model,
-            "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
-            "text_model": settings.text_model,
-            "embedding_configured": bool(settings.embedding_base_url),
-            "embedding_model": settings.embedding_model,
-            "embedding_api_key_set": bool(settings.embedding_api_key),
-            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
-            "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
+    return {
+        "vision_configured": bool(settings.vision_base_url),
+        "vision_model": settings.vision_model,
+        "vision_api_key_set": bool(settings.vision_api_key),
+        "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
+        "llm_model": settings.llm_model,
+        "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
+        "text_model": settings.text_model,
+        "embedding_configured": bool(settings.embedding_base_url),
+        "embedding_model": settings.embedding_model,
+        "embedding_api_key_set": bool(settings.embedding_api_key),
+        "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
+        "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False),
+    }
 
 
 @router.put("/settings")
 def put_settings(body: dict, payload: dict = Depends(_auth_header)):
     # 受限代管模式：厂商不可修改全局配置（防篡改 VLM/LLM 端点与密钥）
     if payload.get("role") == "vendor" and not settings.vendor_full_access:
-        raise HTTPException(status_code=403,
-                            detail="受限代管模式：厂商不可修改系统设置")
+        raise HTTPException(status_code=403, detail="受限代管模式：厂商不可修改系统设置")
     # M11：配置持久化——写 DB（upsert）并同步内存，重启后仍生效；
     # 仅处理白名单键（vision/llm/text/embedding/资质归集模式），其余 body 字段忽略
     save_settings(body)
     # VW-05/VW-07: 不返回实际 base_url，仅返回是否已配置
-    return {"vision_configured": bool(settings.vision_base_url),
-            "vision_model": settings.vision_model,
-            "vision_api_key_set": bool(settings.vision_api_key),
-            "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
-            "llm_model": settings.llm_model,
-            "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
-            "text_model": settings.text_model,
-            "embedding_configured": bool(settings.embedding_base_url),
-            "embedding_model": settings.embedding_model,
-            "embedding_api_key_set": bool(settings.embedding_api_key),
-            "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
-            "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False)}
+    return {
+        "vision_configured": bool(settings.vision_base_url),
+        "vision_model": settings.vision_model,
+        "vision_api_key_set": bool(settings.vision_api_key),
+        "llm_configured": bool(settings.llm_base_url or settings.vision_base_url),
+        "llm_model": settings.llm_model,
+        "llm_api_key_set": bool(settings.llm_api_key or settings.vision_api_key),
+        "text_model": settings.text_model,
+        "embedding_configured": bool(settings.embedding_base_url),
+        "embedding_model": settings.embedding_model,
+        "embedding_api_key_set": bool(settings.embedding_api_key),
+        "qualification_recheck_mode": getattr(settings, "qualification_recheck_mode", "ocr"),
+        "qualification_vlm_fallback": getattr(settings, "qualification_vlm_fallback", False),
+    }
 
 
 @router.post("/settings/test")
@@ -1242,9 +1547,9 @@ def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
     """Test VLM, LLM or Embedding connectivity. body: {"type": "vlm"|"llm"|"embedding"}"""
     # 受限代管模式：厂商不可触发外部连接探测
     if payload.get("role") == "vendor" and not settings.vendor_full_access:
-        raise HTTPException(status_code=403,
-                            detail="受限代管模式：厂商不可测试模型连接")
+        raise HTTPException(status_code=403, detail="受限代管模式：厂商不可测试模型连接")
     import httpx
+
     test_type = body.get("type", "vlm")
     if test_type == "embedding":
         api_key = settings.embedding_api_key
@@ -1253,14 +1558,15 @@ def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
         if not api_key or not base_url:
             return {"ok": False, "error": "Embedding API not configured"}
         try:
-            resp = httpx.post(f"{base_url}/embeddings",
-                             headers={"Authorization": f"Bearer {api_key}"},
-                             json={"model": model, "input": "hello"},
-                             timeout=30)
+            resp = httpx.post(
+                f"{base_url}/embeddings",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": model, "input": "hello"},
+                timeout=30,
+            )
             if resp.status_code == 200:
                 dim = len(resp.json()["data"][0]["embedding"])
-                return {"ok": True, "model": model,
-                        "response": f"OK, vector dimension = {dim}"}
+                return {"ok": True, "model": model, "response": f"OK, vector dimension = {dim}"}
             else:
                 return {"ok": False, "status": resp.status_code, "error": resp.text[:300]}
         except Exception as e:
@@ -1285,16 +1591,27 @@ def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
         tiny_png = _make_test_png()
         payload_req = {
             "model": model,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": "What color?"},
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{tiny_png}"}},
-            ]}],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "What color?"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{tiny_png}"},
+                        },
+                    ],
+                }
+            ],
             "max_tokens": 5,
         }
     try:
-        resp = httpx.post(f"{base_url}/chat/completions",
-                          headers={"Authorization": f"Bearer {api_key}"},
-                          json=payload_req, timeout=30)
+        resp = httpx.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload_req,
+            timeout=30,
+        )
         if resp.status_code == 200:
             content = resp.json()["choices"][0]["message"]["content"]
             return {"ok": True, "model": model, "response": content[:100]}
@@ -1307,11 +1624,14 @@ def test_model_connection(body: dict, payload: dict = Depends(_auth_header)):
 def _make_test_png() -> str:
     """Generate a 100x100 red PNG as base64 for VLM testing."""
     import base64, struct, zlib
+
     width, height = 100, 100
+
     def make_chunk(chunk_type, data):
         c = chunk_type + data
-        crc = struct.pack(">I", zlib.crc32(c) & 0xffffffff)
+        crc = struct.pack(">I", zlib.crc32(c) & 0xFFFFFFFF)
         return struct.pack(">I", len(data)) + c + crc
+
     sig = b"\x89PNG\r\n\x1a\n"
     ihdr = make_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
     raw = b""
@@ -1320,7 +1640,10 @@ def _make_test_png() -> str:
     idat = make_chunk(b"IDAT", zlib.compress(raw))
     iend = make_chunk(b"IEND", b"")
     return base64.b64encode(sig + ihdr + idat + iend).decode()
+
+
 # ---------- 厂商超级管理员端点（仅 role=vendor） ----------
+
 
 def _vendor_or_403(payload: dict) -> None:
     if payload.get("role") != "vendor":
@@ -1337,13 +1660,26 @@ def vendor_instances(payload: dict = Depends(_auth_header)):
         rows = []
         for t in tenants:
             docs = session.query(Document).filter(Document.tenant_id == t.id).count()
-            storage = (session.query(func.coalesce(func.sum(Document.size_bytes), 0))
-                       .filter(Document.tenant_id == t.id).scalar()) or 0
-            last = (session.query(AuditLog).filter(AuditLog.tenant_id == t.id)
-                    .order_by(AuditLog.created_at.desc()).first())
-            rows.append({"id": t.id, "name": t.name,
-                         "documents": docs, "storage_bytes": storage,
-                         "last_activity": last.created_at.isoformat() if last else None})
+            storage = (
+                session.query(func.coalesce(func.sum(Document.size_bytes), 0))
+                .filter(Document.tenant_id == t.id)
+                .scalar()
+            ) or 0
+            last = (
+                session.query(AuditLog)
+                .filter(AuditLog.tenant_id == t.id)
+                .order_by(AuditLog.created_at.desc())
+                .first()
+            )
+            rows.append(
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "documents": docs,
+                    "storage_bytes": storage,
+                    "last_activity": last.created_at.isoformat() if last else None,
+                }
+            )
         return rows
 
 
@@ -1366,7 +1702,8 @@ def vendor_enter(tenant_id: int, payload: dict = Depends(_auth_header)):
         raise HTTPException(
             status_code=403,
             detail="受限代管模式：厂商不可进入客户实例全权操作"
-                   "（如需恢复请在 .env 设 DOCSPACE_VENDOR_FULL_ACCESS=true）")
+            "（如需恢复请在 .env 设 DOCSPACE_VENDOR_FULL_ACCESS=true）",
+        )
     with session_scope() as session:
         if session.query(Tenant).filter(Tenant.id == tenant_id).first() is None:
             raise HTTPException(status_code=404, detail="租户不存在")
@@ -1383,12 +1720,19 @@ def vendor_usage(payload: dict = Depends(_auth_header)):
         tenants = session.query(Tenant).all()
         instances = []
         for t in tenants:
-            calls = (session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
-                     .filter(UsageSample.tenant_id == t.id).scalar()) or 0
-            storage = (session.query(func.coalesce(func.sum(Document.size_bytes), 0))
-                       .filter(Document.tenant_id == t.id).scalar()) or 0
-            instances.append({"tenant_id": t.id, "name": t.name,
-                              "mcp_calls": calls, "storage_bytes": storage})
+            calls = (
+                session.query(func.coalesce(func.sum(UsageSample.mcp_calls), 0))
+                .filter(UsageSample.tenant_id == t.id)
+                .scalar()
+            ) or 0
+            storage = (
+                session.query(func.coalesce(func.sum(Document.size_bytes), 0))
+                .filter(Document.tenant_id == t.id)
+                .scalar()
+            ) or 0
+            instances.append(
+                {"tenant_id": t.id, "name": t.name, "mcp_calls": calls, "storage_bytes": storage}
+            )
         return {"instances": instances}
 
 
@@ -1425,16 +1769,28 @@ def vendor_create_tenant(body: dict, payload: dict = Depends(_auth_header)):
         t = Tenant(name=name)
         session.add(t)
         session.flush()
-        u = User(tenant_id=t.id, username=admin_username, role="admin",
-                 password_hash=hash_password(admin_password), status="active")
+        u = User(
+            tenant_id=t.id,
+            username=admin_username,
+            role="admin",
+            password_hash=hash_password(admin_password),
+            status="active",
+        )
         session.add(u)
         session.flush()
-        log(session, t.id, payload.get("user_id"), "vendor_create_tenant",
-            "tenant", t.id, detail=f"{name} / 初始超管 {admin_username}", result="ok")
+        log(
+            session,
+            t.id,
+            payload.get("user_id"),
+            "vendor_create_tenant",
+            "tenant",
+            t.id,
+            detail=f"{name} / 初始超管 {admin_username}",
+            result="ok",
+        )
         tid, tname, uid, uname = t.id, t.name, u.id, u.username
         session.commit()
-    return {"tenant_id": tid, "name": tname,
-            "admin": {"id": uid, "username": uname}}
+    return {"tenant_id": tid, "name": tname, "admin": {"id": uid, "username": uname}}
 
 
 @router.get("/vendor/tenants/{tenant_id}/departments")
@@ -1446,15 +1802,25 @@ def vendor_list_departments(tenant_id: int, payload: dict = Depends(_auth_header
         if t is None:
             raise HTTPException(status_code=404, detail="租户不存在")
         rows = session.query(Department).filter(Department.tenant_id == tenant_id).all()
-    return [{"id": d.id, "name": d.name,
-             "is_shared": d.is_shared, "is_qualification": d.is_qualification}
-            for d in rows]
+    return [
+        {
+            "id": d.id,
+            "name": d.name,
+            "is_shared": d.is_shared,
+            "is_qualification": d.is_qualification,
+        }
+        for d in rows
+    ]
 
 
 @router.get("/vendor/tenants/{tenant_id}/docs")
-def vendor_list_docs(tenant_id: int, dept: str | None = None,
-                     page: int | None = None, page_size: int = 50,
-                     payload: dict = Depends(_auth_header)):
+def vendor_list_docs(
+    tenant_id: int,
+    dept: str | None = None,
+    page: int | None = None,
+    page_size: int = 50,
+    payload: dict = Depends(_auth_header),
+):
     """查看企业文档目录：仅元数据（部门/路径/原名/格式/大小/状态）。
 
     刻意不含：正文/预览（/view）、下载、图片资产与签名 URL、上传/删除——
@@ -1469,11 +1835,16 @@ def vendor_list_docs(tenant_id: int, dept: str | None = None,
         if t is None:
             raise HTTPException(status_code=404, detail="租户不存在")
         q = session.query(Document).filter(Document.tenant_id == tenant_id)
-        dept_name = {d.id: d.name for d in session.query(Department)
-                     .filter(Department.tenant_id == tenant_id).all()}
+        dept_name = {
+            d.id: d.name
+            for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
+        }
         if dept:
-            dep = session.query(Department).filter(
-                Department.tenant_id == tenant_id, Department.name == dept).first()
+            dep = (
+                session.query(Department)
+                .filter(Department.tenant_id == tenant_id, Department.name == dept)
+                .first()
+            )
             if dep is None:
                 raise HTTPException(status_code=404, detail=f"部门不存在: {dept}")
             q = q.filter(Document.department_id == dep.id)
@@ -1481,10 +1852,19 @@ def vendor_list_docs(tenant_id: int, dept: str | None = None,
         if page is not None:
             q = q.order_by(Document.id.desc())  # 新文档在前
             q = q.offset((page - 1) * page_size).limit(page_size)
-        items = [{"id": d.id, "path": d.path, "dept": dept_name.get(d.department_id, "?"),
-                  "original_name": d.original_name, "format": d.format,
-                  "size_bytes": d.size_bytes, "status": d.status,
-                  "updated_at": d.updated_at.isoformat()} for d in q.all()]
+        items = [
+            {
+                "id": d.id,
+                "path": d.path,
+                "dept": dept_name.get(d.department_id, "?"),
+                "original_name": d.original_name,
+                "format": d.format,
+                "size_bytes": d.size_bytes,
+                "status": d.status,
+                "updated_at": d.updated_at.isoformat(),
+            }
+            for d in q.all()
+        ]
     if page is None:
         return items
     return {"items": items, "total": total, "page": page, "page_size": page_size}
@@ -1506,10 +1886,15 @@ def _qual_dept_or_403(session, payload: dict) -> Department:
 
 
 @router.get("/qualifications")
-def list_qualifications_admin(page: int = 1, page_size: int = 10,
-                              category: str | None = None, domain: str | None = None,
-                              dept: str | None = None, keyword: str | None = None,
-                              payload: dict = Depends(_auth_header)):
+def list_qualifications_admin(
+    page: int = 1,
+    page_size: int = 10,
+    category: str | None = None,
+    domain: str | None = None,
+    dept: str | None = None,
+    keyword: str | None = None,
+    payload: dict = Depends(_auth_header),
+):
     """资质列表（分页 + 类别/领域/来源部门/关键词筛选）。"""
     from datetime import date
 
@@ -1521,9 +1906,9 @@ def list_qualifications_admin(page: int = 1, page_size: int = 10,
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         _qual_dept_or_403(session, payload)
-        q = (session.query(Qualification)
-             .filter(Qualification.tenant_id == tenant_id,
-                     Qualification.status == "active"))
+        q = session.query(Qualification).filter(
+            Qualification.tenant_id == tenant_id, Qualification.status == "active"
+        )
         if category:
             q = q.filter(Qualification.category == category)
         if domain:
@@ -1535,42 +1920,64 @@ def list_qualifications_admin(page: int = 1, page_size: int = 10,
         q = q.offset((page - 1) * page_size).limit(page_size)
         rows = q.all()
         # 来源信息（部门名/文档路径）+ 缩略图
-        dept_name = {d.id: d.name for d in session.query(Department)
-                     .filter(Department.tenant_id == tenant_id).all()}
+        dept_name = {
+            d.id: d.name
+            for d in session.query(Department).filter(Department.tenant_id == tenant_id).all()
+        }
         doc_info = {}
         from docspace.models import Document as _Doc
-        for d in session.query(_Doc).filter(
-                _Doc.id.in_([r.document_id for r in rows] or [0])).all():
+
+        for d in (
+            session.query(_Doc).filter(_Doc.id.in_([r.document_id for r in rows] or [0])).all()
+        ):
             doc_info[d.id] = {"path": d.path, "dept": dept_name.get(d.department_id, "?")}
         from docspace.models import DocumentAsset
         from docspace.services import sign_asset_url
+
         thumb = {}
         for row in rows:
-            a = (session.query(DocumentAsset)
-                 .filter(DocumentAsset.document_id == row.document_id,
-                         DocumentAsset.index == (row.asset_index or 1)).first())
+            a = (
+                session.query(DocumentAsset)
+                .filter(
+                    DocumentAsset.document_id == row.document_id,
+                    DocumentAsset.index == (row.asset_index or 1),
+                )
+                .first()
+            )
             if a is not None:
                 thumb[(row.document_id, row.asset_index or 1)] = sign_asset_url(a)
-        items = [{
-            "id": r.id, "name": r.name, "category": r.category, "domain": r.domain,
-            "org": r.org, "valid_until": r.valid_until.isoformat() if r.valid_until else None,
-            "description": r.description, "details": r.details,
-            "edited_fields": r.edited_fields,
-            "source_type": r.source_type,
-            "source": ("手动上传" if r.source_type == "manual"
-                       else f"{doc_info.get(r.document_id, {}).get('dept', '?')}/"
-                            f"{doc_info.get(r.document_id, {}).get('path', '?')}"),
-            "document_id": r.document_id,
-            "thumb_url": thumb.get((r.document_id, r.asset_index or 1)),
-            "expired": bool(r.valid_until and r.valid_until < date.today()),
-            "created_at": r.created_at.isoformat(),
-        } for r in rows]
+        items = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "category": r.category,
+                "domain": r.domain,
+                "org": r.org,
+                "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+                "description": r.description,
+                "details": r.details,
+                "edited_fields": r.edited_fields,
+                "source_type": r.source_type,
+                "source": (
+                    "手动上传"
+                    if r.source_type == "manual"
+                    else f"{doc_info.get(r.document_id, {}).get('dept', '?')}/"
+                    f"{doc_info.get(r.document_id, {}).get('path', '?')}"
+                ),
+                "document_id": r.document_id,
+                "thumb_url": thumb.get((r.document_id, r.asset_index or 1)),
+                "expired": bool(r.valid_until and r.valid_until < date.today()),
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("/qualifications/parse")
-async def parse_qualification_upload(file: UploadFile = File(...),
-                                     payload: dict = Depends(_auth_header)):
+async def parse_qualification_upload(
+    file: UploadFile = File(...), payload: dict = Depends(_auth_header)
+):
     """手动上传解析预填：图片 → OCR→LLM/VLM 兜底 → 预填字段（不落库）。
 
     支持 svg（矢量资质文件常用）：先按原尺寸转位图再识别（OCR/VLM 都不认 svg）。
@@ -1587,21 +1994,26 @@ async def parse_qualification_upload(file: UploadFile = File(...),
 
         png = to_png(fmt, data)
         if png is None:
-            raise HTTPException(status_code=400,
-                                detail="矢量图解析失败（无法转换为图片），请改用 png/jpg 上传")
+            raise HTTPException(
+                status_code=400, detail="矢量图解析失败（无法转换为图片），请改用 png/jpg 上传"
+            )
         data, mime = png, "image/png"
     prefilled = parse_image_qualification(data, mime)
     return {"prefilled": prefilled}
 
 
 @router.post("/qualifications")
-async def create_qualification(file: UploadFile = File(...),
-                               name: str = Form(""), category: str = Form(""),
-                               domain: str = Form(""), org: str = Form(""),
-                               valid_until: str = Form(""),
-                               description: str = Form(""),
-                               details: str = Form(""),
-                               payload: dict = Depends(_auth_header)):
+async def create_qualification(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    category: str = Form(""),
+    domain: str = Form(""),
+    org: str = Form(""),
+    valid_until: str = Form(""),
+    description: str = Form(""),
+    details: str = Form(""),
+    payload: dict = Depends(_auth_header),
+):
     """手动上传资质：资质库部门下建图片文档（走上传管线）+ manual 资质记录。"""
     from docspace.qualifications import ensure_qualification_department
     from docspace.services import ingest_document
@@ -1622,17 +2034,29 @@ async def create_qualification(file: UploadFile = File(...),
         vd = None
         if valid_until.strip():
             from datetime import date
+
             try:
                 vd = date.fromisoformat(valid_until.strip()[:10])
             except ValueError:
                 raise HTTPException(status_code=400, detail="有效期格式应为 YYYY-MM-DD")
         from docspace.models import Qualification
+
         q = Qualification(
-            tenant_id=tenant_id, department_id=dept.id, source_type="manual",
-            document_id=doc.id, page=1, seq=1, asset_index=1,
-            name=name.strip(), category=category,
-            domain=domain.strip() or None, org=org.strip() or None, valid_until=vd,
-            description=description.strip() or None, details=details.strip() or None)
+            tenant_id=tenant_id,
+            department_id=dept.id,
+            source_type="manual",
+            document_id=doc.id,
+            page=1,
+            seq=1,
+            asset_index=1,
+            name=name.strip(),
+            category=category,
+            domain=domain.strip() or None,
+            org=org.strip() or None,
+            valid_until=vd,
+            description=description.strip() or None,
+            details=details.strip() or None,
+        )
         session.add(q)
         session.commit()
         return {"id": q.id, "name": q.name, "category": q.category}
@@ -1651,8 +2075,11 @@ def update_qualification(qid: int, body: dict, payload: dict = Depends(_auth_hea
     EDITABLE = {"name", "category", "domain", "org", "valid_until", "description", "details"}
     with session_scope() as session:
         _qual_dept_or_403(session, payload)
-        q = (session.query(Qualification)
-             .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+        q = (
+            session.query(Qualification)
+            .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id)
+            .first()
+        )
         if q is None:
             raise HTTPException(status_code=404, detail="资质不存在")
         changed = set()
@@ -1665,6 +2092,7 @@ def update_qualification(qid: int, body: dict, payload: dict = Depends(_auth_hea
             if f == "valid_until":
                 if v:
                     from datetime import date
+
                     try:
                         v = date.fromisoformat(str(v)[:10])
                     except ValueError:
@@ -1696,13 +2124,17 @@ def delete_qualification(qid: int, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         _qual_dept_or_403(session, payload)
-        q = (session.query(Qualification)
-             .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+        q = (
+            session.query(Qualification)
+            .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id)
+            .first()
+        )
         if q is None:
             raise HTTPException(status_code=404, detail="资质不存在")
         q.status = "deleted"
         session.commit()
         from docspace.qualifications import refresh_wiki_category_pages
+
         refresh_wiki_category_pages(session, tenant_id)
         session.commit()
         return {"ok": True}
@@ -1722,8 +2154,11 @@ def batch_delete_qualifications(body: dict, payload: dict = Depends(_auth_header
     with session_scope() as session:
         _qual_dept_or_403(session, payload)
         for qid in ids:
-            q = (session.query(Qualification)
-                 .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id).first())
+            q = (
+                session.query(Qualification)
+                .filter(Qualification.id == qid, Qualification.tenant_id == tenant_id)
+                .first()
+            )
             if q is None:
                 failed += 1
                 continue
@@ -1731,6 +2166,7 @@ def batch_delete_qualifications(body: dict, payload: dict = Depends(_auth_header
             deleted += 1
         session.commit()
         from docspace.qualifications import refresh_wiki_category_pages
+
         refresh_wiki_category_pages(session, tenant_id)
         session.commit()
         return {"deleted": deleted, "failed": failed}
@@ -1783,14 +2219,19 @@ def list_docs_tree(payload: dict = Depends(_auth_header)):
         depts = [d for d in q.order_by(Department.id).all() if not d.is_qualification]
         tree = []
         for d in depts:
-            docs = (session.query(Document)
-                    .filter(Document.department_id == d.id,
-                            Document.status == "ready")
-                    .order_by(Document.id).all())
-            tree.append({
-                "id": d.id, "name": d.name,
-                "children": [{"id": doc.id, "name": doc.path} for doc in docs]
-            })
+            docs = (
+                session.query(Document)
+                .filter(Document.department_id == d.id, Document.status == "ready")
+                .order_by(Document.id)
+                .all()
+            )
+            tree.append(
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "children": [{"id": doc.id, "name": doc.path} for doc in docs],
+                }
+            )
         return tree
 
 
@@ -1837,13 +2278,19 @@ def list_qual_members(payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         dept = _qual_dept_or_403(session, payload)
-        member_ids = {ud.user_id for ud in session.query(_UD)
-                      .filter(_UD.department_id == dept.id).all()}
-        users = (session.query(_User)
-                 .filter(_User.tenant_id == tenant_id, _User.is_deleted.is_(False))
-                 .order_by(_User.username).all())
-        items = [{"id": u.id, "username": u.username, "role": u.role,
-                  "is_member": u.id in member_ids} for u in users]
+        member_ids = {
+            ud.user_id for ud in session.query(_UD).filter(_UD.department_id == dept.id).all()
+        }
+        users = (
+            session.query(_User)
+            .filter(_User.tenant_id == tenant_id, _User.is_deleted.is_(False))
+            .order_by(_User.username)
+            .all()
+        )
+        items = [
+            {"id": u.id, "username": u.username, "role": u.role, "is_member": u.id in member_ids}
+            for u in users
+        ]
         return {"dept_id": dept.id, "members": items}
 
 
@@ -1859,13 +2306,14 @@ def add_qual_member(body: dict, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         dept = _qual_dept_or_403(session, payload)
-        u = (session.query(_User).filter(
-            _User.id == uid, _User.tenant_id == tenant_id,
-            _User.is_deleted.is_(False)).first())
+        u = (
+            session.query(_User)
+            .filter(_User.id == uid, _User.tenant_id == tenant_id, _User.is_deleted.is_(False))
+            .first()
+        )
         if u is None:
             raise HTTPException(status_code=404, detail="用户不存在")
-        if not session.query(_UD).filter(_UD.user_id == uid,
-                                         _UD.department_id == dept.id).first():
+        if not session.query(_UD).filter(_UD.user_id == uid, _UD.department_id == dept.id).first():
             session.add(_UD(user_id=uid, department_id=dept.id))
             session.commit()
         return {"ok": True, "username": u.username}
@@ -1880,7 +2328,6 @@ def remove_qual_member(uid: int, payload: dict = Depends(_auth_header)):
     tenant_id = _tenant_or_403(payload)
     with session_scope() as session:
         dept = _qual_dept_or_403(session, payload)
-        session.query(_UD).filter(_UD.user_id == uid,
-                                  _UD.department_id == dept.id).delete()
+        session.query(_UD).filter(_UD.user_id == uid, _UD.department_id == dept.id).delete()
         session.commit()
         return {"ok": True}

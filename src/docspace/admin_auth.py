@@ -12,9 +12,25 @@ _logger = logging.getLogger("docspace.qualification")
 
 # 弱口令黑名单（子串匹配，大小写不敏感）——防止回到 admin123 时代的默认弱口令
 _WEAK_PASSWORDS = (
-    "admin123", "vendor123", "legal123", "tech123", "docspace", "docspace123",
-    "123456", "12345678", "123456789", "1234567890", "888888", "666666",
-    "password", "qwerty", "qwerty123", "abc123", "iloveyou", "admin", "root",
+    "admin123",
+    "vendor123",
+    "legal123",
+    "tech123",
+    "docspace",
+    "docspace123",
+    "123456",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "888888",
+    "666666",
+    "password",
+    "qwerty",
+    "qwerty123",
+    "abc123",
+    "iloveyou",
+    "admin",
+    "root",
 )
 
 
@@ -37,7 +53,6 @@ def password_strength_error(pw: str) -> str | None:
     if any(w in low for w in _WEAK_PASSWORDS):
         return "命中了常见弱口令（如 admin123 / 123456 / docspace 等），请更换"
     return None
-
 
 
 def verify_password(pw: str, pw_hash: str) -> bool:

@@ -1,8 +1,16 @@
 from datetime import date, datetime
 
 from sqlalchemy import (
-    BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text,
-    UniqueConstraint, func,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -61,7 +69,10 @@ class UserMcpCredential(Base):
 
 class RegistrationRequest(Base):
     __tablename__ = "registration_requests"
-    __table_args__ = (UniqueConstraint("tenant_id", "email"), UniqueConstraint("tenant_id", "phone"))
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email"),
+        UniqueConstraint("tenant_id", "phone"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
     email: Mapped[str] = mapped_column(String(254))
@@ -79,7 +90,10 @@ class RegistrationRequest(Base):
 
 class SelfServiceAccount(Base):
     __tablename__ = "user_self_service_accounts"
-    __table_args__ = (UniqueConstraint("tenant_id", "email"), UniqueConstraint("tenant_id", "phone"))
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email"),
+        UniqueConstraint("tenant_id", "phone"),
+    )
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
     email: Mapped[str] = mapped_column(String(254))
@@ -120,6 +134,7 @@ class Document(Base):
 class ReadableView(Base):
     """可读视图元数据：正文存实例本地卷文本文件（P4），此处记录每页行范围与来源（P5）。
     文件路径规则: {views_dir}/doc-{document_id}.md，行号稳定可反查页码。"""
+
     __tablename__ = "readable_views"
     id: Mapped[int] = mapped_column(primary_key=True)
     document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"))
@@ -136,6 +151,7 @@ class DocumentAsset(Base):
     文件存对象存储 assets/{document_id}/{index:04d}.{ext}，跟随原文档生命周期
     （备份/恢复/删文档一并覆盖，延续 M5 备份模式）。
     page = 文档内出现位置（PDF 用真实页码，OOXML 按 media 顺序，图片文档恒为 1）。"""
+
     __tablename__ = "document_assets"
     __table_args__ = (UniqueConstraint("document_id", "index"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -151,6 +167,7 @@ class DocumentAsset(Base):
 
 class VisionCache(Base):
     """describe 视觉问答缓存：(tenant, doc, page, prompt_hash) 唯一（复用层①）。"""
+
     __tablename__ = "vision_cache"
     __table_args__ = (UniqueConstraint("tenant_id", "document_id", "page", "prompt_hash"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -164,6 +181,7 @@ class VisionCache(Base):
 
 class QaPair(Base):
     """问答对库（复用层③）：question → doc_ids + 片段 + 回答摘要。"""
+
     __tablename__ = "qa_pairs"
     __table_args__ = (UniqueConstraint("tenant_id", "question"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -182,11 +200,14 @@ class QaPair(Base):
 
 class AuditLog(Base):
     """审计日志（M4）：read/search/describe/export 等 MCP 调用与后台关键操作留痕。"""
+
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    action: Mapped[str] = mapped_column(String(50))  # read | search | describe | upload | delete | key_generate | ...
+    action: Mapped[str] = mapped_column(
+        String(50)
+    )  # read | search | describe | upload | delete | key_generate | ...
     object_type: Mapped[str] = mapped_column(String(30), default="")
     object_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail: Mapped[str] = mapped_column(Text, default="")
@@ -196,6 +217,7 @@ class AuditLog(Base):
 
 class UsageSample(Base):
     """用量采样（M4）：约 30s 粒度的 MCP 调用计数与出入字节。"""
+
     __tablename__ = "usage_samples"
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
@@ -209,6 +231,7 @@ class AppSetting(Base):
     """后台配置持久化（M11）：键值对存储 VLM/LLM 等运行配置。
     value 存字符串；保存时按目标字段类型转换回写 settings 对象。
     updated_at 记录最近一次保存时间，便于排查配置来源。"""
+
     __tablename__ = "app_settings"
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
@@ -221,6 +244,7 @@ class Qualification(Base):
     因为 LLM 归集返回的 page/seq 不稳定，旧约束导致同名资质被反复新建+停用。
     page/seq 降级为展示字段（记录最近一次归集的位置），不再参与唯一性判断。
     status: active | deleted（软删，重跑时 deleted 不复活）。"""
+
     __tablename__ = "qualifications"
     __table_args__ = (UniqueConstraint("document_id", "name", "category"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -256,6 +280,7 @@ class CollectTask(Base):
     - recollect: 手动/MCP refresh 全量重跑（同一租户同时只允许一个 running）
     status: pending → running → done / failed / stopped
     """
+
     __tablename__ = "collect_tasks"
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))

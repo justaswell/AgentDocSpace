@@ -22,9 +22,7 @@ def create_app() -> FastAPI:
 
     # VW-01: 生产环境强制校验 admin_secret，禁止使用默认密钥
     if settings.env == "production" and settings.admin_secret == "docspace-dev-secret-change-me":
-        raise RuntimeError(
-            "生产环境必须设置 DOCSPACE_ADMIN_SECRET 环境变量（禁止使用默认密钥）"
-        )
+        raise RuntimeError("生产环境必须设置 DOCSPACE_ADMIN_SECRET 环境变量（禁止使用默认密钥）")
 
     _is_prod = settings.env == "production"
 
@@ -38,16 +36,20 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
         from docspace.credentials import validate_credential_store
+
         validate_credential_store()
         from docspace.audit import start_usage_flusher
+
         # M11：启动时从 DB 加载后台保存的配置（DB 优先于环境变量），
         # 使后台保存的 VLM/LLM 配置在重启后仍然生效
         from docspace.settings_store import load_settings_from_db, start_settings_reloader
+
         load_settings_from_db()
         # 云端修复（2026-09）：归集任务是进程内线程，容器重启/重部署/OOM 后线程消失，
         # 但任务行仍是 running —— 而归集互斥只看该状态，会永久堵死该租户后续归集。
         # 仅回收超过租约时间无心跳的任务，不能误伤其他副本的活跃线程。
         from docspace.qualifications import recover_stale_tasks
+
         recover_stale_tasks()
         # 两者维护本进程的内存，所有副本都必须运行。
         start_usage_flusher()
@@ -55,11 +57,13 @@ def create_app() -> FastAPI:
         if settings.background_jobs:
             # M18: QA 问答对定时清理（每小时 LLM 合并去重，APScheduler daemon）
             from docspace.qa_cleanup import start_qa_cleanup_scheduler
+
             start_qa_cleanup_scheduler()
         else:
             # 多副本部署时只在其中一个副本开启（见 config.background_jobs 说明）
             logging.getLogger("docspace.qualification").warning(
-                "[启动] DOCSPACE_BACKGROUND_JOBS=false：跳过 QA 定时清理")
+                "[启动] DOCSPACE_BACKGROUND_JOBS=false：跳过 QA 定时清理"
+            )
         # MCP 子应用的 lifespan 需手动合并：其 session manager 依赖 run() 初始化
         async with raw_mcp_app.router.lifespan_context(raw_mcp_app):
             yield
@@ -71,8 +75,9 @@ def create_app() -> FastAPI:
         openapi_url=None if _is_prod else "/openapi.json",
     )
     from docspace.registration_admin import router as registration_router
+
     app.include_router(registration_router)
-    app.include_router(admin_router)   # /api/admin/*（注册在前，优先于 mount）
+    app.include_router(admin_router)  # /api/admin/*（注册在前，优先于 mount）
 
     # VW-06: 覆盖 Server 响应头，隐藏 uvicorn 指纹
     @app.middleware("http")
@@ -81,10 +86,15 @@ def create_app() -> FastAPI:
         response.headers["Server"] = "docspace"
         return response
 
-
     @app.get("/assets/{tenant_id}/{doc_id}/{index}.{ext}")
-    def get_asset(tenant_id: int, doc_id: int, index: str, ext: str,
-                  token: str = Query(...), expires: str = Query(...)):
+    def get_asset(
+        tenant_id: int,
+        doc_id: int,
+        index: str,
+        ext: str,
+        token: str = Query(...),
+        expires: str = Query(...),
+    ):
         """资源访问通道（M10 D1）：HMAC 签名 URL → 校验 → 对象存储读字节返回。
 
         token 自带鉴权（时效 + 路径绑定），不走 MCP Bearer 也不走后台 JWT；
@@ -107,21 +117,27 @@ def create_app() -> FastAPI:
         if not verify_asset_token(token, path, expires):
             raise HTTPException(status_code=403, detail="链接无效或已过期")
         with session_scope() as session:
-            asset = (session.query(DocumentAsset)
-                     .filter(DocumentAsset.tenant_id == tenant_id,
-                             DocumentAsset.document_id == doc_id,
-                             DocumentAsset.index == int(index),
-                             DocumentAsset.format == ext).first())
+            asset = (
+                session.query(DocumentAsset)
+                .filter(
+                    DocumentAsset.tenant_id == tenant_id,
+                    DocumentAsset.document_id == doc_id,
+                    DocumentAsset.index == int(index),
+                    DocumentAsset.format == ext,
+                )
+                .first()
+            )
             if asset is None:
                 raise HTTPException(status_code=404, detail="图片资源不存在")
             try:
                 data = get_storage().get(tenant_id, f"assets/{doc_id}/{index}.{ext}")
             except Exception:
                 raise HTTPException(status_code=404, detail="图片文件缺失")
-        return Response(content=data, media_type=asset.mime,
-                        headers={"X-Content-Type-Options": "nosniff"})
+        return Response(
+            content=data, media_type=asset.mime, headers={"X-Content-Type-Options": "nosniff"}
+        )
 
-    app.mount("/", mcp_app)            # MCP 子应用收到完整路径 /mcp
+    app.mount("/", mcp_app)  # MCP 子应用收到完整路径 /mcp
     return app
 
 
@@ -130,4 +146,5 @@ app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)

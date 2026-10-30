@@ -38,17 +38,31 @@ def resolve_api_key(api_key: str) -> UserContext | None:
         if user.role == "vendor":
             dept_ids: list[int] | None = None
         elif user.role == "admin":
-            dept_ids = [d.id for d in session.query(Department).filter(Department.tenant_id == user.tenant_id)]
+            dept_ids = [
+                d.id
+                for d in session.query(Department).filter(Department.tenant_id == user.tenant_id)
+            ]
         else:  # dept_admin / user：UserDepartment 指定部门 + 共享区（D4 同规则）
-            dept_ids = [ud.department_id for ud in
-                        session.query(UserDepartment).filter(UserDepartment.user_id == user.id)]
-            shared = [d.id for d in session.query(Department).filter(
-                Department.tenant_id == user.tenant_id, Department.is_shared.is_(True))]
+            dept_ids = [
+                ud.department_id
+                for ud in session.query(UserDepartment).filter(UserDepartment.user_id == user.id)
+            ]
+            shared = [
+                d.id
+                for d in session.query(Department).filter(
+                    Department.tenant_id == user.tenant_id, Department.is_shared.is_(True)
+                )
+            ]
             dept_ids = sorted(set(dept_ids) | set(shared))
             if user.role == "dept_admin":
-                qd = (session.query(Department).filter(
-                    Department.tenant_id == user.tenant_id,
-                    Department.is_qualification.is_(True)).first())
+                qd = (
+                    session.query(Department)
+                    .filter(
+                        Department.tenant_id == user.tenant_id,
+                        Department.is_qualification.is_(True),
+                    )
+                    .first()
+                )
                 if qd is not None:
                     dept_ids.append(qd.id)
         return UserContext(
@@ -89,15 +103,24 @@ class AuthMiddleware:
         if scope.get("path", "").startswith("/assets/"):
             await self.app(scope, receive, send)
             return
-        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
+        }
         auth = headers.get("authorization", "")
         token = auth[7:] if auth.lower().startswith("bearer ") else None
         user = resolve_api_key(token) if token else None
         if user is None:
             body = b"unauthorized"
-            await send({"type": "http.response.start", "status": 401,
-                        "headers": [(b"content-type", b"text/plain"),
-                                    (b"content-length", str(len(body)).encode())]})
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"text/plain"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
             await send({"type": "http.response.body", "body": body})
             return
         reset = current_user.set(user)

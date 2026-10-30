@@ -62,9 +62,9 @@ class Settings(BaseSettings):
     # 资源访问通道（/assets/ 签名 URL）的对外基础地址；部署时按实际访问地址覆盖
     public_base_url: str = "http://127.0.0.1:8000"
     # 改动 9 服务端上下文安全带：MCP 工具单次返回上限（默认即安全值，可配）
-    max_read_lines: int = 1000       # read 单次硬上限（显式传大 limit 同样受约束）
-    max_search_results: int = 50     # search 命中硬上限
-    max_return_bytes: int = 524288   # 返回体积兜底（超长字段截断，防超长单行/异常大页）
+    max_read_lines: int = 1000  # read 单次硬上限（显式传大 limit 同样受约束）
+    max_search_results: int = 50  # search 命中硬上限
+    max_return_bytes: int = 524288  # 返回体积兜底（超长字段截断，防超长单行/异常大页）
     # 上传体积上限（MB）：文档本体此前无任何限制（全量读进内存），
     # 与图片资产的 100 张/50MB 上限不对称，云上易被大文件打爆内存。
     max_upload_mb: int = Field(default=50, gt=0)

@@ -1129,6 +1129,14 @@ run_bootstrap() {
   info "创建必要基线数据（租户 / 超管 / 共享区 / 资质库，不建演示数据）..."
   local out
   local -a boot_args=(--tenant-name "$TENANT_NAME" --admin-username "$ADMIN_USER")
+  # 升级场景优先按已有租户 id 复用：租户名可能被改过或从容器恢复不到，
+  # 只按名称匹配会报「库中已有租户但名称不一致」而中断整个部署。
+  local tid_env
+  tid_env="$(env_get DOCSPACE_ACCOUNT_TENANT_ID)"
+  if [[ -z "$TENANT_ID_ARG" && "$tid_env" =~ ^[1-9][0-9]*$ ]]; then
+    TENANT_ID_ARG="$tid_env"
+    info "复用已有租户 id=$TENANT_ID_ARG（来自 .env 的 DOCSPACE_ACCOUNT_TENANT_ID）"
+  fi
   [[ -n "$TENANT_ID_ARG" ]] && boot_args+=(--tenant-id "$TENANT_ID_ARG")
   [[ "$RESET_ADMIN_PASSWORD" -eq 1 ]] && boot_args+=(--reset-password)
   [[ "$WITH_VENDOR" -eq 1 ]] && boot_args+=(--with-vendor)

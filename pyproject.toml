@@ -1,4 +1,21 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+testpaths = ["integration_tests"]
 pythonpath = ["src"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+follow_imports = "silent"
+check_untyped_defs = true
+ignore_missing_imports = true
+files = [
+  "src/docspace/contexts.py",
+  "src/docspace/service_types.py",
+  "src/docspace/management_schemas.py",
+  "src/docspace/sync_schemas.py",
+  "src/docspace/user_management.py",
+  "src/docspace/sync_credentials.py",
+  "src/docspace/registration_review.py",
+  "src/docspace/knowledge_base_sync.py",
+]

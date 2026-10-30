@@ -28,3 +28,7 @@ backups/
 .DS_Store
 
 web/dist-account/
+
+# 开发检查缓存
+.mypy_cache/
+.ruff_cache/

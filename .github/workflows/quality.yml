@@ -1,0 +1,63 @@
+name: 代码质量与构建
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  static-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: python -m mypy
+      - name: 验证应用导入与接口契约
+        run: PYTHONPATH=src:. python -c "from docspace.main import create_app; from docspace.account_app import create_app as account_app; create_app().openapi(); account_app()"
+      - name: 检查变更代码
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          baseline="$BASE_REF"
+          if [ -z "$baseline" ] || ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
+            baseline="$(git rev-parse HEAD^)"
+          fi
+          python scripts/check_quality.py --base "$baseline"
+          python -m compileall -q src scripts integration_tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run check:ui && npm run build && npm run build:account
+        working-directory: web
+  remote-regression:
+    if: github.event_name == 'workflow_dispatch' && vars.DOCSPACE_REMOTE_TESTS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: remote-tests
+    env:
+      DOCSPACE_RUN_REMOTE_TESTS: 'true'
+      DOCSPACE_DB_URL: ${{ secrets.DOCSPACE_TEST_DB_URL }}
+      DOCSPACE_MINIO_ENDPOINT: ${{ secrets.DOCSPACE_TEST_MINIO_ENDPOINT }}
+      DOCSPACE_MINIO_ACCESS_KEY: ${{ secrets.DOCSPACE_TEST_MINIO_ACCESS_KEY }}
+      DOCSPACE_MINIO_SECRET_KEY: ${{ secrets.DOCSPACE_TEST_MINIO_SECRET_KEY }}
+      DOCSPACE_MINIO_BUCKET: test
+      DOCSPACE_MINIO_KEY_PREFIX: ${{ secrets.DOCSPACE_TEST_MINIO_KEY_PREFIX }}
+      DOCSPACE_CREDENTIAL_ENCRYPTION_KEY: ${{ secrets.DOCSPACE_TEST_CREDENTIAL_ENCRYPTION_KEY }}
+      DOCSPACE_SEED_ADMIN_USERNAME: ${{ secrets.DOCSPACE_TEST_ADMIN_USERNAME }}
+      DOCSPACE_ACCOUNT_TENANT_ID: ${{ secrets.DOCSPACE_TEST_TENANT_ID }}
+      DOCSPACE_USE_LOCAL_STORAGE: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: PYTHONPATH=src:. python -m pytest integration_tests -q --tb=short
